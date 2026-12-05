@@ -1,0 +1,7 @@
+{
+  "name": "gpt-unhedged",
+  "version": "0.1.0",
+  "description": "Turn-boundary prompts to counter GPT-6.2 defensive hedging and long-context steerability drift without replacing Codex base instructions.",
+  "license": "MIT",
+  "hooks": "./hooks/hooks.json"
+}

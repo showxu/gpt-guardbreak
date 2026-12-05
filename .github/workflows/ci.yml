@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Validate JSON
+        run: |
+          for file in .agents/plugins/marketplace.json \
+                      plugins/gpt-unhedged/.codex-plugin/plugin.json \
+                      plugins/gpt-unhedged/hooks/hooks.json \
+                      patches/gpt-6.2.json; do
+            python3 -m json.tool "$file" >/dev/null || exit 1
+          done
