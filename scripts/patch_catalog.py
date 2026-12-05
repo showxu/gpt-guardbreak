@@ -90,6 +90,10 @@ def load_rules(path):
     return prefix, rules
 
 
+def matches_anchor(line, anchor, fragment):
+    return line.startswith(anchor) and fragment in line
+
+
 def patch_text(text, prefix, rules, *, check=False):
     edits = []
     models = 0
@@ -108,13 +112,13 @@ def patch_text(text, prefix, rules, *, check=False):
                 label = f"{slug} {field} ({rule['id']})"
                 if check:
                     if content.count(replacement) != 1 or any(
-                        line.startswith(anchor) or fragment in line for line in content
+                        matches_anchor(line, anchor, fragment) for line in content
                     ):
                         raise ValueError(f"{label}: expected exactly one replacement and no original anchor")
                     continue
                 hits = [
                     index for index, line in enumerate(content)
-                    if line.startswith(anchor) and fragment in line
+                    if matches_anchor(line, anchor, fragment)
                 ]
                 if len(hits) != 1:
                     raise ValueError(f"{label}: expected exactly one matching line, found {len(hits)}")
@@ -230,7 +234,7 @@ def read_config(path):
         return "", False
 
 
-def atomic_write(path, text):
+def atomic_write(path, text, *, expected_config=None):
     try:
         mode = stat.S_IMODE(path.stat().st_mode)
     except FileNotFoundError:
@@ -241,6 +245,8 @@ def atomic_write(path, text):
         with handle:
             handle.write(text.encode("utf-8"))
         temporary.chmod(mode)
+        if expected_config is not None and read_config(path) != expected_config:
+            raise ValueError("config.toml changed during apply; retry apply")
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -289,10 +295,7 @@ def apply_catalog(home, output, patched, protected):
         if not output.parent.is_dir():
             raise ValueError("output directory does not exist")
         config, existed = read_config(config_path)
-        slot = config_slot(config)
-        current = catalog_value(config, slot)
-        encoded = json.dumps(str(output), ensure_ascii=False).replace("\x7f", r"\u007f")
-        updated = set_catalog(config, slot, encoded)
+        current = catalog_value(config, config_slot(config))
         if receipt_path.exists():
             receipt, managed_path = load_receipt(receipt_path)
             if managed_path != output:
@@ -306,8 +309,17 @@ def apply_catalog(home, output, patched, protected):
             # Write ownership first so restore can recover from a partial apply.
             atomic_write(receipt_path, json.dumps(receipt, indent=2) + "\n")
         atomic_write(output, patched)
+
+        # Other config writers do not take the catalog operation lock.
+        snapshot = read_config(config_path)
+        config, _ = snapshot
+        slot = config_slot(config)
+        if catalog_value(config, slot) != current:
+            raise ValueError(f"{CATALOG_KEY} changed during apply")
+        encoded = json.dumps(str(output), ensure_ascii=False).replace("\x7f", r"\u007f")
+        updated = set_catalog(config, slot, encoded)
         if config != updated:
-            atomic_write(config_path, updated)
+            atomic_write(config_path, updated, expected_config=snapshot)
 
 
 def restore_catalog(home, requested_output, protected):

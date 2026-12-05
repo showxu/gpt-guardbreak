@@ -5,6 +5,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from scripts import patch_catalog
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +76,15 @@ class CatalogTests(unittest.TestCase):
         expected = original.replace(json.dumps(INSTRUCTIONS).encode(), json.dumps(EXPECTED).encode())
         self.assertEqual(self.output.read_bytes(), expected)
         self.assertEqual(self.cache.read_bytes(), original)
+        self.run_cli("--check")
+
+    def test_check_accepts_unrelated_line_containing_anchor_fragment(self):
+        unrelated = f"Synthetic note: {RULES[0]['line_contains']}\r\n"
+        self.models[1]["base_instructions"] += unrelated
+        self.write_cache()
+        self.run_cli("--apply")
+        instructions = json.loads(self.output.read_text())["models"][1]["base_instructions"]
+        self.assertEqual(instructions, EXPECTED + unrelated)
         self.run_cli("--check")
 
     def test_missing_and_duplicate_anchors_fail_before_writing(self):
@@ -148,6 +160,46 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue(self.config.is_file())
         self.run_cli("--restore")
         self.assert_no_changes()
+
+    def test_apply_preserves_config_edit_during_catalog_write(self):
+        original = 'model = "before"\nmodel_catalog_json = "previous.json"\n'
+        concurrent = original.replace('"before"', '"after"')
+        self.config.write_text(original)
+        atomic_write = patch_catalog.atomic_write
+
+        def write_with_config_edit(path, text, **kwargs):
+            if path == self.output:
+                self.config.write_text(concurrent)
+            atomic_write(path, text, **kwargs)
+
+        patched, _, _ = patch_catalog.patch_text(
+            self.cache.read_text(), PATCHES["target_slug_prefix"], RULES,
+        )
+        with patch.object(patch_catalog, "atomic_write", side_effect=write_with_config_edit):
+            patch_catalog.apply_catalog(self.home, self.output, patched, ())
+
+        expected = concurrent.replace('"previous.json"', json.dumps(str(self.output)))
+        self.assertEqual(self.config.read_text(), expected)
+        self.run_cli("--check")
+        self.run_cli("--restore")
+        self.assertEqual(self.config.read_text(), concurrent)
+
+    def test_apply_refuses_config_edit_after_final_read(self):
+        concurrent = 'model = "updated"\n'
+        atomic_write = patch_catalog.atomic_write
+
+        def write_with_config_edit(path, text, **kwargs):
+            if path == self.config:
+                self.config.write_text(concurrent)
+            atomic_write(path, text, **kwargs)
+
+        with patch.object(patch_catalog, "atomic_write", side_effect=write_with_config_edit):
+            with self.assertRaisesRegex(ValueError, "config.toml changed during apply"):
+                patch_catalog.apply_catalog(self.home, self.output, "{}", ())
+
+        self.assertEqual(self.config.read_text(), concurrent)
+        self.run_cli("--restore")
+        self.assertEqual(self.config.read_text(), concurrent)
 
     def test_reapply_keeps_original_receipt_and_refreshes(self):
         original = b'model_catalog_json = "previous.json"'

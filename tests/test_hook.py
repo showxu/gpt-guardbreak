@@ -20,10 +20,10 @@ class HookTests(unittest.TestCase):
         self.addCleanup(state.cleanup)
         self.state = state.name
 
-    def run_hook(self, event=None, *, raw=None, fallback=None, **fields):
+    def run_hook(self, event=None, *, raw=None, fallback=None, state_dir=None, **fields):
         if event is not None:
             fields["hook_event_name"] = event
-        args = [sys.executable, str(SCRIPT), "--state-dir", self.state]
+        args = [sys.executable, str(SCRIPT), "--state-dir", str(state_dir or self.state)]
         if fallback:
             args.extend(["--event", fallback])
         return subprocess.run(
@@ -31,9 +31,9 @@ class HookTests(unittest.TestCase):
             text=True, capture_output=True, check=False,
         )
 
-    def assert_prompt(self, result, event, file):
+    def assert_prompt(self, result, event, file, *, stderr=""):
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stderr, stderr)
         self.assertEqual(json.loads(result.stdout), {"hookSpecificOutput": {
             "hookEventName": event,
             "additionalContext": (PLUGIN / "prompts" / file).read_text().strip(),
@@ -64,6 +64,29 @@ class HookTests(unittest.TestCase):
         self.assert_prompt(self.run_hook(
             "UserPromptSubmit", session_id="child",
         ), "UserPromptSubmit", "subagent.md")
+
+    @unittest.skipIf(os.name == "nt", "symlinks may require additional privileges on Windows")
+    def test_child_state_rejects_directory_and_database_symlinks(self):
+        self.assert_prompt(self.run_hook(
+            "SubagentStart", agent_id="child",
+        ), "SubagentStart", "subagent.md")
+        state = Path(self.state)
+        linked_directory = state / "linked-directory"
+        linked_directory.symlink_to(state, target_is_directory=True)
+        linked_database_dir = state / "linked-database"
+        linked_database_dir.mkdir()
+        (linked_database_dir / "children.sqlite3").symlink_to(state / "children.sqlite3")
+        unavailable = "gpt-unhedged: child session state is unavailable\n"
+        for directory in (linked_directory, linked_database_dir):
+            with self.subTest(directory=directory.name):
+                result = self.run_hook("UserPromptSubmit", session_id="child", state_dir=directory)
+                self.assert_prompt(result, "UserPromptSubmit", "turn.md", stderr=unavailable)
+
+                result = self.run_hook("SubagentStart", agent_id="new-child", state_dir=directory)
+                self.assert_prompt(result, "SubagentStart", "subagent.md", stderr=unavailable)
+                self.assert_prompt(self.run_hook(
+                    "UserPromptSubmit", session_id="new-child",
+                ), "UserPromptSubmit", "turn.md")
 
     def test_expired_state_is_ignored_and_pruned_on_registration(self):
         self.run_hook("SubagentStart", agent_id="expired")
@@ -137,6 +160,29 @@ class HookTests(unittest.TestCase):
     def test_unknown_event_is_a_no_op(self):
         result = self.run_hook("SessionEnd")
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_no_op_and_malformed_json_when_temp_directory_is_unavailable(self):
+        env = dict(os.environ, TMPDIR=str(Path(self.state) / "missing"))
+        # Restrict tempfile to TMPDIR so system fallbacks cannot mask the failure.
+        code = (
+            "import os, runpy, sys\n"
+            "from unittest.mock import patch\n"
+            "with patch('tempfile._candidate_tempdir_list', return_value=[os.environ['TMPDIR']]):\n"
+            "    runpy.run_path(sys.argv.pop(1), run_name='__main__')\n"
+        )
+        for raw, returncode in (('{"hook_event_name": "SessionEnd"}', 0), ("{", 1)):
+            with self.subTest(raw=raw):
+                result = subprocess.run(
+                    [sys.executable, "-c", code, str(SCRIPT)], input=raw, env=env,
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, returncode, result.stderr)
+                self.assertEqual(result.stdout, "")
+                if returncode:
+                    self.assertIn("gpt-unhedged:", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                else:
+                    self.assertEqual(result.stderr, "")
 
 
 class ManifestTests(unittest.TestCase):

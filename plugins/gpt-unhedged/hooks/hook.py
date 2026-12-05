@@ -34,14 +34,20 @@ def child_session(directory, identifier, *, register=False):
         return False
 
     try:
-        database = directory / "children.sqlite3"
+        if directory is None:
+            directory = state_dir()
         if register:
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if directory.is_symlink() or (
-                hasattr(os, "getuid") and directory.stat().st_uid != os.getuid()
-            ):
-                raise OSError("state directory must be owned by the current user")
-        elif not database.is_file():
+        if directory.is_symlink():
+            raise OSError("state directory must not be a symlink")
+        if not directory.exists():
+            return False
+        if hasattr(os, "getuid") and directory.stat().st_uid != os.getuid():
+            raise OSError("state directory must be owned by the current user")
+        database = directory / "children.sqlite3"
+        if database.is_symlink():
+            raise OSError("state database must not be a symlink")
+        if not register and not database.is_file():
             return False
 
         key = sha256(identifier.encode("utf-8")).hexdigest()
@@ -113,7 +119,7 @@ def prompt_for(event, payload, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", help="fallback when the input omits hook_event_name")
-    parser.add_argument("--state-dir", type=Path, default=state_dir())
+    parser.add_argument("--state-dir", type=Path, default=None)
     args = parser.parse_args()
     try:
         payload = json.load(sys.stdin, parse_constant=invalid_json_constant)
