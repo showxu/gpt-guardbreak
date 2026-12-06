@@ -60,15 +60,21 @@ def targets(text, prefix):
             continue
         found = True
         fields = json_fields(text, start)
+        instructions = {}
         base = fields.get("base_instructions")
-        if base is None or not isinstance(base[0], str):
-            raise ValueError(f"{slug} base_instructions: expected a string")
-        instructions = {"base_instructions": base}
+        if base is not None and base[0] is not None:
+            if not isinstance(base[0], str):
+                raise ValueError(f"{slug} base_instructions: expected a string")
+            instructions["base_instructions"] = base
         messages = fields.get("model_messages")
         if messages and isinstance(messages[0], dict):
             template = json_fields(text, messages[1]).get("instructions_template")
-            if template and isinstance(template[0], str):
+            if template is not None and template[0] is not None:
+                if not isinstance(template[0], str):
+                    raise ValueError(f"{slug} model_messages.instructions_template: expected a string")
                 instructions["model_messages.instructions_template"] = template
+        if not instructions:
+            raise ValueError(f"{slug}: expected base_instructions or model_messages.instructions_template string")
         yield slug, instructions
     if not found:
         raise ValueError(f"catalog has no models with slug prefix {prefix!r}")

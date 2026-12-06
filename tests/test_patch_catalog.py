@@ -257,3 +257,38 @@ class CatalogTests(unittest.TestCase):
         result = self.run_cli("--codex-bin", str(fake), codex_home_flag=False)
         self.assertEqual(result["source"], "debug-models")
         self.assert_no_changes()
+
+    def test_patches_template_only_cache_without_base_instructions(self):
+        cache_shaped = json.dumps({
+            "models": [
+                {
+                    "slug": "gpt-6.2-sol",
+                    "base_instructions": None,
+                    "model_messages": {"instructions_template": INSTRUCTIONS},
+                },
+                {
+                    "slug": "gpt-6.2-astra",
+                    "model_messages": {"instructions_template": INSTRUCTIONS},
+                },
+                {
+                    "slug": "gpt-6.1-terra",
+                    "model_messages": {"instructions_template": INSTRUCTIONS},
+                },
+            ]
+        }, indent=2) + "\n"
+        self.cache.write_text(cache_shaped)
+        result = self.run_cli("--apply")
+        self.assertEqual(result["models"], 2)
+        self.assertEqual(result["replacements"], 6)
+        check = self.run_cli("--check")
+        self.assertEqual(check["models"], 2)
+        self.assertEqual(check["replacements"], 6)
+        loaded = json.loads(self.output.read_text())
+        self.assertIsNone(loaded["models"][0]["base_instructions"])
+        self.assertEqual(loaded["models"][0]["model_messages"]["instructions_template"], EXPECTED)
+        self.assertNotIn("base_instructions", loaded["models"][1])
+        self.assertEqual(loaded["models"][1]["model_messages"]["instructions_template"], EXPECTED)
+        self.assertEqual(loaded["models"][2]["model_messages"]["instructions_template"], INSTRUCTIONS)
+        self.run_cli("--restore")
+        self.assertFalse(self.output.exists())
+        self.assertFalse(self.receipt.exists())
