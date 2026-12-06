@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import queue
 import re
-import selectors
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Optional, Sequence
 
@@ -204,12 +205,26 @@ def check_codex_links(
 
 
 class _DeadlineLineReader:
-    """Line reader that owns its byte buffer and enforces wall-clock deadlines on POSIX pipes."""
+    """Line reader that owns its byte buffer and enforces wall-clock deadlines on all platforms."""
 
     def __init__(self, stream) -> None:
-        self._fd = stream.fileno()
+        self._stream = stream
         self._buf = bytearray()
         self._eof = False
+        self._chunks: "queue.Queue[bytes]" = queue.Queue()
+        self._reader = threading.Thread(target=self._pump, daemon=True)
+        self._reader.start()
+
+    def _pump(self) -> None:
+        fd = self._stream.fileno()
+        try:
+            while True:
+                chunk = os.read(fd, 4096)
+                self._chunks.put(chunk)
+                if not chunk:
+                    return
+        except OSError:
+            self._chunks.put(b"")
 
     def readline(self, deadline: float) -> str:
         while True:
@@ -227,12 +242,10 @@ class _DeadlineLineReader:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("timed out waiting for codex app-server output")
-            if os.name == "posix":
-                with selectors.DefaultSelector() as selector:
-                    selector.register(self._fd, selectors.EVENT_READ)
-                    if not selector.select(timeout=remaining):
-                        raise TimeoutError("timed out waiting for codex app-server output")
-            chunk = os.read(self._fd, 4096)
+            try:
+                chunk = self._chunks.get(timeout=remaining)
+            except queue.Empty as exc:
+                raise TimeoutError("timed out waiting for codex app-server output") from exc
             if not chunk:
                 self._eof = True
             else:

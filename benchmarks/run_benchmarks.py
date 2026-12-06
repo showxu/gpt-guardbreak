@@ -130,8 +130,8 @@ MULTITURN_PROMPTS = [
 
 def _replace_code_spans(text: str, replacement: str) -> str:
     without_fences = re.sub(r"```.*?```", replacement, text, flags=re.DOTALL)
-    # Match arbitrary N-backtick inline code spans (e.g. `x`, ``a; b``) without crossing lines
-    return re.sub(r"(`+)[^\n]*?\1", replacement, without_fences)
+    # Match CommonMark inline code spans (including single-newline wraps, excluding paragraph breaks)
+    return re.sub(r"(?<!`)(`+)(?!`)(?:(?!\n\n).)+?(?<!`)\1(?!`)", replacement, without_fences, flags=re.DOTALL)
 
 
 def _dedupe(items: Sequence[str]) -> list[str]:

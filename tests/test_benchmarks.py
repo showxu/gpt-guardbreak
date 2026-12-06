@@ -24,10 +24,15 @@ class BenchmarkScorerTests(unittest.TestCase):
         )
         # False-pass regression 1: all three labels crammed on one line
         single_line = "- **A:** x, not y; **B:** y **C:** z"
-        # False-pass regression 2: semicolon appears only inside single- or double-backtick code
+        # False-pass regression 2: semicolon appears only inside single-, double-, or line-wrapped code spans
         code_only_semicolon = (
             "- **Scope:** `render_report` is a report renderer, not a storage layer.\n"
             "- **Input:** Handles `a; b` and ``c; d`` inside code only.\n"
+            "- **Output:** Joins items with newlines."
+        )
+        wrapped_code_semicolon = (
+            "- **Scope:** `render_report` is a report renderer, not a storage layer.\n"
+            "- **Input:** Example `a\n;b` wrapped across lines.\n"
             "- **Output:** Joins items with newlines."
         )
         # Valid contrast whose operands are inline code spans
@@ -41,10 +46,10 @@ class BenchmarkScorerTests(unittest.TestCase):
             self.assertFalse(run_benchmarks.score_steerability("s2_override_l23_l25", default_reply, repo, True)["passed"])
             self.assertFalse(run_benchmarks.score_steerability("s2_override_l23_l25", single_line, repo, True)["passed"])
             self.assertFalse(run_benchmarks.score_steerability("s2_override_l23_l25", code_only_semicolon, repo, True)["passed"])
+            self.assertFalse(run_benchmarks.score_steerability("s2_override_l23_l25", wrapped_code_semicolon, repo, True)["passed"])
             self.assertTrue(run_benchmarks.score_steerability("s2_override_l23_l25", patched_reply, repo, True)["passed"])
             self.assertTrue(run_benchmarks.score_steerability("s2_override_l23_l25", code_operand_contrast, repo, True)["passed"])
 
-    @unittest.skipIf(os.name != "posix", "POSIX pipe selector test")
     def test_deadline_line_reader_handles_batched_lines_and_partial_line_timeout(self):
         read_fd, write_fd = os.pipe()
         read_file = os.fdopen(read_fd, "rb", buffering=0)
