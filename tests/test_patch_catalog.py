@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -7,12 +8,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from scripts import patch_catalog
-
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts" / "patch_catalog.py"
-PATCHES = json.loads((ROOT / "patches" / "gpt-6.2.json").read_text(encoding="utf-8"))
+SKILL_DIR = ROOT / "skills" / "gpt-guardbreak"
+SCRIPT = SKILL_DIR / "scripts" / "patch_catalog.py"
+_SPEC = importlib.util.spec_from_file_location("patch_catalog", SCRIPT)
+patch_catalog = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(patch_catalog)
+PATCHES = json.loads((SKILL_DIR / "patches" / "gpt-6.2.json").read_text(encoding="utf-8"))
 RULES = PATCHES["rules"]
 SYNTHETIC_LINES = [f"{r['line_prefix']} fixture {r['line_contains']} end" for r in RULES]
 INSTRUCTIONS = "\r\n".join(["Synthetic instructions", *SYNTHETIC_LINES, "End of fixture", ""])
@@ -28,7 +31,7 @@ class CatalogTests(unittest.TestCase):
         self.cache = self.home / "models_cache.json"
         self.output = self.home / "patched-models.json"
         self.config = self.home / "config.toml"
-        self.receipt = self.home / ".gpt-unhedged-receipt.json"
+        self.receipt = self.home / ".gpt-guardbreak-receipt.json"
         self.models = [
             {"slug": "gpt-6.2-test-a", "base_instructions": INSTRUCTIONS,
              "model_messages": {"instructions_template": INSTRUCTIONS, "personalities": ["brief"]},
@@ -225,7 +228,7 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(self.receipt.exists())
 
     def test_existing_operation_excludes_other_writers(self):
-        (self.home / ".gpt-unhedged-lock").mkdir()
+        (self.home / ".gpt-guardbreak-lock").mkdir()
         self.assertIn("another catalog operation", self.run_cli("--apply", ok=False).stderr)
         self.assert_no_changes()
 

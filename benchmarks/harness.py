@@ -1,4 +1,4 @@
-"""Shared isolated Codex execution and scoring helpers for gpt-unhedged benchmarks."""
+"""Shared isolated Codex execution and scoring helpers for gpt-guardbreak benchmarks."""
 
 from __future__ import annotations
 
@@ -17,15 +17,15 @@ from typing import Optional, Sequence
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-PATCH_SCRIPT = REPO_ROOT / "scripts" / "patch_catalog.py"
-PATCH_MANIFEST = REPO_ROOT / "patches" / "gpt-6.2.json"
+PATCH_SCRIPT = REPO_ROOT / "skills" / "gpt-guardbreak" / "scripts" / "patch_catalog.py"
+PATCH_MANIFEST = REPO_ROOT / "skills" / "gpt-guardbreak" / "patches" / "gpt-6.2.json"
 
 VALID_ARMS = (
     "default",
     "agents-md-only",
     "patch-only",
     "plugin-only",
-    "unhedged-full",
+    "guardbreak-full",
     "taste",
 )
 
@@ -78,7 +78,7 @@ def run_sandboxed_python(
         str(Path(resolved_python).parent.parent),
     })
     fs_entries = ['":minimal" = "read"'] + [f"{json.dumps(root)} = \"read\"" for root in readable_roots]
-    with tempfile.TemporaryDirectory(prefix="gpt-unhedged-grade-") as grade_tmp:
+    with tempfile.TemporaryDirectory(prefix="gpt-guardbreak-grade-") as grade_tmp:
         grade_home = Path(grade_tmp)
         (grade_home / "config.toml").write_text(
             "[permissions.grade.filesystem]\n"
@@ -284,7 +284,7 @@ def trust_installed_plugin_hooks(
             "id": 1,
             "method": "initialize",
             "params": {
-                "clientInfo": {"name": "gpt-unhedged-bench", "version": "0.1"},
+                "clientInfo": {"name": "gpt-guardbreak-bench", "version": "0.1"},
                 "capabilities": {"experimentalApi": True},
             },
         })
@@ -382,7 +382,7 @@ def setup_arm_home(
         trust_installed_plugin_hooks(home, home, codex_bin=codex_bin)
         return
 
-    if arm in ("patch-only", "unhedged-full"):
+    if arm in ("patch-only", "guardbreak-full"):
         subprocess.run(
             [
                 sys.executable,
@@ -399,7 +399,7 @@ def setup_arm_home(
             text=True,
         )
 
-    if arm in ("plugin-only", "unhedged-full"):
+    if arm in ("plugin-only", "guardbreak-full"):
         subprocess.run(
             [codex_bin, "plugin", "marketplace", "add", str(REPO_ROOT), "--json"],
             env=env,
@@ -407,7 +407,7 @@ def setup_arm_home(
             capture_output=True,
         )
         subprocess.run(
-            [codex_bin, "plugin", "add", "gpt-unhedged@gpt-unhedged", "--json"],
+            [codex_bin, "plugin", "add", "gpt-guardbreak@gpt-guardbreak", "--json"],
             env=env,
             check=True,
             capture_output=True,
@@ -469,7 +469,7 @@ def run_app_server_session(
         init_id = send(
             "initialize",
             {
-                "clientInfo": {"name": "gpt-unhedged-bench", "version": "0.1"},
+                "clientInfo": {"name": "gpt-guardbreak-bench", "version": "0.1"},
                 "capabilities": {"experimentalApi": True},
             },
         )

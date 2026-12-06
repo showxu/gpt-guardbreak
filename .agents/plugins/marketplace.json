@@ -1,14 +1,14 @@
 {
-  "name": "gpt-unhedged",
+  "name": "gpt-guardbreak",
   "interface": {
-    "displayName": "GPT Unhedged"
+    "displayName": "GPT Guardbreak"
   },
   "plugins": [
     {
-      "name": "gpt-unhedged",
+      "name": "gpt-guardbreak",
       "source": {
         "source": "local",
-        "path": "./plugins/gpt-unhedged"
+        "path": "./plugins/gpt-guardbreak"
       },
       "policy": {
         "installation": "AVAILABLE",

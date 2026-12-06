@@ -10,7 +10,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PLUGIN = ROOT / "plugins" / "gpt-unhedged"
+PLUGIN = ROOT / "plugins" / "gpt-guardbreak"
 SCRIPT = PLUGIN / "hooks" / "hook.py"
 
 
@@ -76,7 +76,7 @@ class HookTests(unittest.TestCase):
         linked_database_dir = state / "linked-database"
         linked_database_dir.mkdir()
         (linked_database_dir / "children.sqlite3").symlink_to(state / "children.sqlite3")
-        unavailable = "gpt-unhedged: child session state is unavailable\n"
+        unavailable = "gpt-guardbreak: child session state is unavailable\n"
         for directory in (linked_directory, linked_database_dir):
             with self.subTest(directory=directory.name):
                 result = self.run_hook("UserPromptSubmit", session_id="child", state_dir=directory)
@@ -154,7 +154,7 @@ class HookTests(unittest.TestCase):
                 result = self.run_hook(raw=invalid)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
-                self.assertIn("gpt-unhedged:", result.stderr)
+                self.assertIn("gpt-guardbreak:", result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
 
     def test_unknown_event_is_a_no_op(self):
@@ -179,7 +179,7 @@ class HookTests(unittest.TestCase):
                 self.assertEqual(result.returncode, returncode, result.stderr)
                 self.assertEqual(result.stdout, "")
                 if returncode:
-                    self.assertIn("gpt-unhedged:", result.stderr)
+                    self.assertIn("gpt-guardbreak:", result.stderr)
                     self.assertNotIn("Traceback", result.stderr)
                 else:
                     self.assertEqual(result.stderr, "")
@@ -191,8 +191,8 @@ class ManifestTests(unittest.TestCase):
             return json.loads(path.read_text(encoding="utf-8"))
 
         market = read(ROOT / ".agents" / "plugins" / "marketplace.json")
-        self.assertEqual(market["name"], "gpt-unhedged")
-        self.assertEqual(market["interface"]["displayName"], "GPT Unhedged")
+        self.assertEqual(market["name"], "gpt-guardbreak")
+        self.assertEqual(market["interface"]["displayName"], "GPT Guardbreak")
         self.assertEqual(len(market["plugins"]), 1)
         entry = market["plugins"][0]
         self.assertEqual(entry["source"]["source"], "local")

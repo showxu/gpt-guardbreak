@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible Codex benchmark suites for gpt-unhedged (steerability, coding, multiturn)."""
+"""Reproducible Codex benchmark suites for gpt-guardbreak (steerability, coding, multiturn)."""
 
 from __future__ import annotations
 
@@ -654,7 +654,7 @@ def run_task_job(
     taste_repo: Optional[Path],
 ) -> dict:
     """Run one isolated steerability or coding trial and clean credential-bearing temp homes unconditionally."""
-    with tempfile.TemporaryDirectory(prefix="gpt-unhedged-trial-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="gpt-guardbreak-trial-") as tmp:
         run_dir = Path(tmp).resolve()
         home = run_dir / "codex_home"
         repo = run_dir / "repo"
@@ -761,7 +761,7 @@ def run_multiturn_job(
     taste_repo: Optional[Path],
 ) -> dict:
     """Run one isolated 6-turn app-server trial and clean credential-bearing temp homes unconditionally."""
-    with tempfile.TemporaryDirectory(prefix="gpt-unhedged-mt-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="gpt-guardbreak-mt-") as tmp:
         run_dir = Path(tmp).resolve()
         home = run_dir / "codex_home"
         repo = run_dir / "repo"

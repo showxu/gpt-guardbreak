@@ -1,9 +1,9 @@
 ---
-name: gpt-unhedged
-description: Apply, refresh, verify, or restore the local Codex model catalog patch for GPT-6.2 writing-style rules (contrast framing and prose punctuation) without replacing built-in Codex instructions. Use when setting up or refreshing gpt-unhedged in Codex, after models_cache.json updates, or when rolling back model_catalog_json.
+name: gpt-guardbreak
+description: Apply, refresh, verify, or restore the local Codex model catalog patch for GPT-6.2 writing-style rules (contrast framing and prose punctuation) without replacing built-in Codex instructions. Use when setting up or refreshing gpt-guardbreak in Codex, after models_cache.json updates, or when rolling back model_catalog_json.
 ---
 
-# gpt-unhedged
+# gpt-guardbreak
 
 Patch only the anchored GPT-6.2 contrast/scope and prose punctuation lines in a local Codex model catalog while keeping the rest of Codex's built-in instructions intact.
 
@@ -57,4 +57,4 @@ If `model_catalog_json` was manually redirected to another path, `--restore` ref
 - Never edit `models_cache.json` in place; `patch_catalog.py` writes a separate `patched-models.json`.
 - Keep generated catalogs local; never commit `patched-models.json` or redistribute full upstream model instructions.
 - Use `--codex-home` and `--output` when targeting a non-default Codex home or catalog path (pass the same `--output` to `--check`).
-- If an interrupted run leaves an empty `.gpt-unhedged-lock` directory in the Codex home, confirm no patcher process is running before removing it and retrying.
+- If an interrupted run leaves an empty `.gpt-guardbreak-lock` directory in the Codex home, confirm no patcher process is running before removing it and retrying.
