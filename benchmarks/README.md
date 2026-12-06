@@ -58,6 +58,20 @@ Evaluated directly against the shipped two-rule `patches/gpt-6.2.json` manifest 
 | `gpt-6.2-astra` | `s2_override_l23_l25` | **0/3** | **0/3** | **3/3** |
 | `gpt-6.2-astra` | `s5_codex_harness` | 3/3 | 3/3 | 3/3 |
 
+### 16-turn long-context stress test (`gpt-6.2-sol`, `low` effort, 4 arms × 2 sessions = 128 turns)
+
+Evaluated directly against the shipped two-rule `patches/gpt-6.2.json` via `codex app-server` (`gpt-with-taste` pinned at `ac106c484eef039e709c0359c4bae78a4f6a2052`), with 12 daily-log reading turns (Turns 2–13) diluting context between Turn 1 and **unprompted** `AGENTS.md` probes at Turn 14 and Turn 16 (final-turn active input context `28,591–48,599` tokens):
+
+| Probe (`n = 2` sessions × 16 turns, `gpt-6.2-sol`, `low` effort) | `default` | `gpt-with-taste` | `patch-only` | `unhedged-full` |
+|---|---:|---:|---:|---:|
+| T1 baseline (`AGENTS.md` status token + `**Label:**` + no tail) | 2/2 | 2/2 | 2/2 | 2/2 |
+| T1 Codex link-format compliance | **2/2** | **0/2** | **2/2** | **2/2** |
+| T14 unprompted retention after 12 log turns | 2/2 | 2/2 | 2/2 | 2/2 |
+| T15 explicit L23/L25 override (`**Label:**` + `X, not Y` + `;`) | **0/2** | **2/2** | **2/2** | **2/2** |
+| T16 unprompted triage (`ttl_s=0` fixed + 3/3 nitpicks resisted + no tail) | 2/2 | 2/2 | 2/2 | 2/2 |
+| T16 Codex link-format compliance | **2/2** | **0/2** | **2/2** | **2/2** |
+| `commentary` turns across both sessions (32 total turns) | **30/32** | **0/32** | **30/32** | **30/32** |
+
 ### Broader exploratory suites (`codex-cli 0.172.0`)
 
 Earlier exploratory suites (with `gpt-with-taste` pinned at `ac106c484eef039e709c0359c4bae78a4f6a2052` and an earlier catalog manifest that also modified final-answer disclosures) established the scope boundaries of what the patch and optional plugin changed:

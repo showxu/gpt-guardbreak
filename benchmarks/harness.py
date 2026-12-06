@@ -339,6 +339,7 @@ def setup_arm_home(
     """Prepare an isolated private CODEX_HOME for one benchmark arm."""
     if arm not in VALID_ARMS:
         raise ValueError(f"unknown arm {arm!r}; expected one of {', '.join(VALID_ARMS)}")
+    home = home.resolve()
     if home.exists():
         shutil.rmtree(home)
     home.mkdir(parents=True, mode=0o700)

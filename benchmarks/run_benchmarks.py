@@ -655,7 +655,7 @@ def run_task_job(
 ) -> dict:
     """Run one isolated steerability or coding trial and clean credential-bearing temp homes unconditionally."""
     with tempfile.TemporaryDirectory(prefix="gpt-unhedged-trial-") as tmp:
-        run_dir = Path(tmp)
+        run_dir = Path(tmp).resolve()
         home = run_dir / "codex_home"
         repo = run_dir / "repo"
         harness.setup_arm_home(
@@ -762,7 +762,7 @@ def run_multiturn_job(
 ) -> dict:
     """Run one isolated 6-turn app-server trial and clean credential-bearing temp homes unconditionally."""
     with tempfile.TemporaryDirectory(prefix="gpt-unhedged-mt-") as tmp:
-        run_dir = Path(tmp)
+        run_dir = Path(tmp).resolve()
         home = run_dir / "codex_home"
         repo = run_dir / "repo"
         harness.setup_arm_home(
