@@ -5,7 +5,7 @@ Relax overly rigid GPT-6.2 formatting and contrast bans in Codex while preservin
 This repository provides two independent layers:
 
 - **Catalog patch (primary).** Replaces two blanket writing prohibitions — contrast/scope framing and prose colon/semicolon bans — in the local catalog's `gpt-6.2-*` entries while keeping the rest of the Codex instructions intact.
-- **Codex plugin (optional).** Exposes short reminders at user turns, subagent starts, and completed collaboration waits without replacing base instructions. It is optional and not required for the catalog patch; in single-turn and 6-turn Codex checks, the catalog patch alone accounted for the measured format-override gain, with no additional measured gain from enabling the plugin.
+- **Codex plugin (optional).** Exposes short reminders at user turns, subagent starts, and completed collaboration waits without replacing base instructions. It is optional and not required for the catalog patch; in earlier exploratory single-turn and 6-turn Codex suites (which used an earlier catalog patch and did not include a punctuation-and-contrast probe in the 6-turn session), enabling the plugin showed no additional measured gain over the catalog patch alone.
 
 ## Why two lines?
 

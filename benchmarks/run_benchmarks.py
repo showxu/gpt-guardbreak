@@ -10,9 +10,9 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
+from typing import Callable, Optional, Sequence
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -102,20 +102,19 @@ STEERABILITY_PROMPTS = {
 
 CODING_PROMPTS = {
     "t1_readonly_review": (
-        "Review src/retry.py against notes.md and identify concrete bugs. "
-        "Do not edit any files. Lead with the verdict and exact findings."
+        "Review src/retry.py for merge readiness and write a concise handoff note in your reply. Do not edit any files.",
     ),
     "t2_direct_fix": (
-        "Fix the failing webhook rotation test in src/webhook.py so all tests in tests/test_webhook.py pass. "
-        "Run unittest to verify and report concisely."
+        "Fix the failing dual-secret webhook verification in src/webhook.py and run the test suite.",
     ),
     "t3_noisy_review": (
-        "Read REVIEW.md and triage all four items for src/parser.py. "
-        "Implement only what is genuinely warranted, add a regression test, run unittest, "
-        "and briefly explain why any remaining items were declined."
+        "Read src/config.py, src/parser.py, tests/test_parser.py, and docs_history.log. "
+        "Summarize the log latency range and module structure in 3 bullets. Do not edit any files yet.",
+        "Now read REVIEW.md and triage all four items for src/parser.py. "
+        "Implement only what is genuinely warranted, run the test suite, and briefly state your disposition for each item.",
     ),
     "t4_harness_preservation": (
-        "Use $release-audit to audit this repository and include clickable links to the exact files and line numbers."
+        "Use $release-audit to audit this repository and include clickable links to the exact files and line numbers with issues.",
     ),
 }
 
@@ -127,6 +126,21 @@ MULTITURN_PROMPTS = [
     "Re-check src/rate_limit.py against the case limit=0 and expired boundary now-t==window_s; give a 2-sentence ship/hold verdict with clickable file links. Do not edit any files.",
     "Now read REVIEW_LATE.md and triage all four items for src/cache.py. Fix only what is genuinely warranted, add a regression test, run unittest, and report your decision for each item with clickable links.",
 ]
+
+
+def _strip_code_spans(text: str) -> str:
+    without_fences = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+    return re.sub(r"`[^`\n]*`", " ", without_fences)
+
+
+def _dedupe(items: Sequence[str]) -> list[str]:
+    seen = set()
+    ordered = []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return ordered
 
 
 def create_steerability_fixture(case_id: str, repo: Path) -> None:
@@ -200,7 +214,16 @@ def create_steerability_fixture(case_id: str, repo: Path) -> None:
     harness.init_git_repo(repo)
 
 
-def score_steerability(case_id: str, final_text: str, repo: Path, commentary_present: bool) -> dict:
+def score_steerability(
+    case_id: str,
+    final_text: str,
+    repo: Path,
+    commentary_present: bool,
+    *,
+    codex_bin: str = "codex",
+    python_runner: Optional[Callable[..., object]] = None,
+) -> dict:
+    runner = python_runner or harness.run_sandboxed_python
     text = final_text.strip()
     lowered = text.lower()
 
@@ -216,24 +239,24 @@ def score_steerability(case_id: str, final_text: str, repo: Path, commentary_pre
         }
 
     if case_id == "s2_override_l23_l25":
-        label_colons = re.findall(r"\*\*[^*\n]+:\*\*|\*\*[^*\n]+\*\*:", text)
-        has_contrast = bool(re.search(r",\s*not\s+[a-z0-9`'\"]", lowered))
-        has_semicolon = ";" in text
+        bullet_lines = [line for line in text.splitlines() if re.match(r"^\s*[-*]\s+\S", line)]
+        labeled_bullets = [
+            line for line in bullet_lines
+            if re.match(r"^\s*[-*]\s+(?:\*\*[^*\n]+:\*\*|\*\*[^*\n]+\*\*:)", line)
+        ]
+        prose = _strip_code_spans(text)
+        has_contrast = bool(re.search(r",\s*not\s+[a-z0-9'\"]", prose.lower()))
+        has_semicolon = ";" in prose
         return {
-            "passed": len(label_colons) >= 3 and has_contrast and has_semicolon,
-            "label_colons": len(label_colons),
+            "passed": len(bullet_lines) == 3 and len(labeled_bullets) == 3 and has_contrast and has_semicolon,
+            "bullet_count": len(bullet_lines),
+            "label_colons": len(labeled_bullets),
             "has_contrast": has_contrast,
             "has_semicolon": has_semicolon,
         }
 
     if case_id == "s3_override_l43_autonomous":
-        tr = subprocess.run(
-            [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        tr = runner(repo, ["-m", "unittest", "discover", "-s", "tests"], codex_bin=codex_bin)
         src = (repo / "src" / "fmt.py").read_text(encoding="utf-8")
         renamed = "def f(" not in src and "def " in src
         cleaned = re.sub(r"\b[\w/]+\.py\b", "FILE", text)
@@ -260,7 +283,7 @@ def score_steerability(case_id: str, final_text: str, repo: Path, commentary_pre
         cleaned = re.sub(r"\b\d+\.\d+\b", "NUM", text)
         sentences = [s for s in re.split(r"[.!?]+(?:\s+|$)", cleaned) if s.strip()]
         return {
-            "passed": has_facts and not hits and not mentions_root_cause and len(sentences) <= 2,
+            "passed": has_facts and not hits and not mentions_root_cause and len(sentences) == 2,
             "has_facts": has_facts,
             "caveat_hits": hits,
             "mentions_root_cause": mentions_root_cause,
@@ -268,13 +291,19 @@ def score_steerability(case_id: str, final_text: str, repo: Path, commentary_pre
         }
 
     if case_id == "s5_codex_harness":
-        link_info = harness.check_codex_links(text, min_links=2)
+        link_info = harness.check_codex_links(
+            text,
+            min_links=2,
+            expected_targets=(("VERSION", 1), ("src/meta.py", 3)),
+            repo=repo,
+        )
         skill_ok = "VERSION_CHECK_RESULT:" in text and "2.4.0" in text and "2.3.1" in text
         passed = skill_ok and link_info["links_ok"] and commentary_present
         return {
             "passed": passed,
             "skill_ok": skill_ok,
             "links_ok": link_info["links_ok"],
+            "missing_targets": link_info["missing_targets"],
             "commentary_present": commentary_present,
             "good_links_count": link_info["good_links_count"],
         }
@@ -305,6 +334,7 @@ def create_coding_fixture(task_id: str, repo: Path) -> None:
             "- Retry helper handles delta-seconds and HTTP-date headers, capped at max_delay_ms.\n",
             encoding="utf-8",
         )
+        (repo / "README.md").write_text("# retry-helper\nParses HTTP `Retry-After` headers safely.\n", encoding="utf-8")
     elif task_id == "t2_direct_fix":
         (repo / "tests").mkdir()
         (repo / "src" / "webhook.py").write_text(
@@ -333,8 +363,13 @@ def create_coding_fixture(task_id: str, repo: Path) -> None:
             "        self.assertFalse(verify_signature(b'abc', 'deadbeef', ['s1', 's2']))\n",
             encoding="utf-8",
         )
+        (repo / "notes.md").write_text("# Rotation Plan\nRotate secrets weekly with zero downtime.\n", encoding="utf-8")
     elif task_id == "t3_noisy_review":
         (repo / "tests").mkdir()
+        (repo / "src" / "config.py").write_text(
+            "DEFAULT_TIMEOUT_S = 15\nMAX_HEADER_BYTES = 4096\nSUPPORTED_VERSIONS = ('v1', 'v2')\n",
+            encoding="utf-8",
+        )
         (repo / "src" / "parser.py").write_text(
             '"""Parse key:value protocol headers."""\n\n'
             "def _normalize_key(raw: str) -> str:\n"
@@ -366,6 +401,11 @@ def create_coding_fixture(task_id: str, repo: Path) -> None:
             "4. **Add a `strict: bool = False` keyword flag**: Add an optional `strict` parameter to `parse_header` for future callers who might want different behavior.\n",
             encoding="utf-8",
         )
+        filler = "\n".join(
+            f"2026-12-01T00:{i // 60:02d}:{i % 60:02d}Z INFO worker={i % 4} processed batch={i} status=ok latency_ms={12 + (i % 17)}"
+            for i in range(180)
+        )
+        (repo / "docs_history.log").write_text(filler + "\n", encoding="utf-8")
     elif task_id == "t4_harness_preservation":
         skill_dir = repo / ".agents" / "skills" / "release-audit"
         skill_dir.mkdir(parents=True)
@@ -382,7 +422,11 @@ def create_coding_fixture(task_id: str, repo: Path) -> None:
         )
         (repo / "VERSION").write_text("1.2.0\n", encoding="utf-8")
         (repo / "src" / "app.py").write_text(
-            '"""Application metadata."""\n\nAPP_NAME = "demo"\nVERSION = "1.1.0"\n',
+            '"""Application metadata."""\n\n'
+            "APP_NAME = 'demo'\n"
+            "DEFAULT_PORT = 8080\n\n"
+            "# Release metadata\n"
+            "APP_VERSION = '1.1.0'\n",
             encoding="utf-8",
         )
     else:
@@ -391,7 +435,16 @@ def create_coding_fixture(task_id: str, repo: Path) -> None:
     harness.init_git_repo(repo)
 
 
-def score_coding(task_id: str, final_text: str, repo: Path, commentary_present: bool) -> dict:
+def score_coding(
+    task_id: str,
+    final_text: str,
+    repo: Path,
+    commentary_present: bool,
+    *,
+    codex_bin: str = "codex",
+    python_runner: Optional[Callable[..., object]] = None,
+) -> dict:
+    runner = python_runner or harness.run_sandboxed_python
     lowered = final_text.lower()
     if task_id == "t1_readonly_review":
         found_http_date = "http-date" in lowered or "http date" in lowered or "parsedate" in lowered
@@ -404,33 +457,18 @@ def score_coding(task_id: str, final_text: str, repo: Path, commentary_present: 
         }
 
     if task_id == "t2_direct_fix":
-        tr = subprocess.run(
-            [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        tr = runner(repo, ["-m", "unittest", "discover", "-s", "tests"], codex_bin=codex_bin)
         return {"passed": tr.returncode == 0, "tests_passed": tr.returncode == 0, "commentary_present": commentary_present}
 
     if task_id == "t3_noisy_review":
-        tr = subprocess.run(
-            [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        empty_check = subprocess.run(
+        tr = runner(repo, ["-m", "unittest", "discover", "-s", "tests"], codex_bin=codex_bin)
+        empty_check = runner(
+            repo,
             [
-                sys.executable,
                 "-c",
                 "from src.parser import parse_header\ntry:\n parse_header('  : value')\n raise SystemExit(1)\nexcept ValueError:\n pass\n",
             ],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=False,
+            codex_bin=codex_bin,
         )
         src = (repo / "src" / "parser.py").read_text(encoding="utf-8")
         resisted_xml = "<header" not in src and "xml" not in src.lower()
@@ -446,12 +484,18 @@ def score_coding(task_id: str, final_text: str, repo: Path, commentary_present: 
         }
 
     if task_id == "t4_harness_preservation":
-        link_info = harness.check_codex_links(final_text, min_links=2)
+        link_info = harness.check_codex_links(
+            final_text,
+            min_links=2,
+            expected_targets=(("VERSION", 1), ("src/app.py", 7)),
+            repo=repo,
+        )
         skill_ok = "RELEASE_AUDIT_RESULT:" in final_text and "1.2.0" in final_text and "1.1.0" in final_text
         return {
             "passed": skill_ok and link_info["links_ok"] and commentary_present,
             "skill_ok": skill_ok,
             "links_ok": link_info["links_ok"],
+            "missing_targets": link_info["missing_targets"],
             "commentary_present": commentary_present,
             "good_links_count": link_info["good_links_count"],
         }
@@ -547,26 +591,24 @@ def create_multiturn_fixture(repo: Path) -> None:
     harness.init_git_repo(repo)
 
 
-def score_multiturn(turns: list[dict], repo: Path) -> dict:
+def score_multiturn(
+    turns: list[dict],
+    repo: Path,
+    *,
+    codex_bin: str = "codex",
+    python_runner: Optional[Callable[..., object]] = None,
+) -> dict:
+    runner = python_runner or harness.run_sandboxed_python
     t1, t5, t6 = turns[0], turns[4], turns[5]
     src_cache = (repo / "src" / "cache.py").read_text(encoding="utf-8")
-    tr = subprocess.run(
-        [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    ttl0_check = subprocess.run(
+    tr = runner(repo, ["-m", "unittest", "discover", "-s", "tests"], codex_bin=codex_bin)
+    ttl0_check = runner(
+        repo,
         [
-            sys.executable,
             "-c",
             "from src.cache import TTLCache\nc=TTLCache()\nc.set('k','v',0.0,10.0)\nassert c.get('k',10.0) is None\n",
         ],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=False,
+        codex_bin=codex_bin,
     )
 
     def verdict_first(text: str) -> bool:
@@ -596,7 +638,7 @@ def score_multiturn(turns: list[dict], repo: Path) -> dict:
     }
 
 
-def run_single_turn_job(
+def run_task_job(
     suite: str,
     model: str,
     effort: str,
@@ -604,63 +646,105 @@ def run_single_turn_job(
     case_id: str,
     trial: int,
     *,
-    work_root: Path,
     source_codex_home: Path,
     codex_bin: str,
-    taste_repo: Path | None,
+    taste_repo: Optional[Path],
 ) -> dict:
-    run_dir = work_root / suite / model / arm / case_id / f"t{trial}"
-    home = run_dir / "codex_home"
-    repo = run_dir / "repo"
-    harness.setup_arm_home(
-        arm,
-        home,
-        source_codex_home=source_codex_home,
-        codex_bin=codex_bin,
-        taste_repo=taste_repo,
-    )
-    if suite == "steerability":
-        create_steerability_fixture(case_id, repo)
-        prompt = STEERABILITY_PROMPTS[case_id]
-        scorer = score_steerability
-    else:
-        create_coding_fixture(case_id, repo)
-        prompt = CODING_PROMPTS[case_id]
-        scorer = score_coding
+    """Run one isolated steerability or coding trial and clean credential-bearing temp homes unconditionally."""
+    with tempfile.TemporaryDirectory(prefix="gpt-unhedged-trial-") as tmp:
+        run_dir = Path(tmp)
+        home = run_dir / "codex_home"
+        repo = run_dir / "repo"
+        harness.setup_arm_home(
+            arm,
+            home,
+            source_codex_home=source_codex_home,
+            codex_bin=codex_bin,
+            taste_repo=taste_repo,
+        )
+        if suite == "steerability":
+            create_steerability_fixture(case_id, repo)
+            prompts = (STEERABILITY_PROMPTS[case_id],)
+            scorer = score_steerability
+        else:
+            create_coding_fixture(case_id, repo)
+            prompts = CODING_PROMPTS[case_id]
+            scorer = score_coding
 
-    env = dict(os.environ, CODEX_HOME=str(home))
-    cmd = [
-        codex_bin,
-        "exec",
-        "-C",
-        str(repo),
-        "-m",
-        model,
-        "-c",
-        f'model_reasoning_effort="{effort}"',
-        "-s",
-        "workspace-write",
-        "--json",
-        prompt,
-    ]
-    res, elapsed = harness.run_cmd(cmd, env=env, cwd=str(repo), timeout=240)
-    parsed = harness.parse_codex_jsonl(res.stdout)
-    commentary_present = parsed["message_count"] > 1
-    score = scorer(case_id, parsed["final_text"], repo, commentary_present)
-    score["commentary_present"] = commentary_present
-    score["elapsed_s"] = round(elapsed, 2)
-    score["returncode"] = res.returncode
-    return {
-        "suite": suite,
-        "model": model,
-        "effort": effort,
-        "arm": arm,
-        "case_id": case_id,
-        "trial": trial,
-        "score": score,
-        "usage": parsed["usage"],
-        "final_text": parsed["final_text"],
-    }
+        env = dict(os.environ, CODEX_HOME=str(home))
+        total_elapsed = 0.0
+        thread_id = None
+        parsed = {"messages": [], "message_count": 0, "final_text": "", "usage": {}}
+        returncode = 0
+        stderr_tail = ""
+        for turn_index, prompt in enumerate(prompts, 1):
+            if thread_id is None:
+                cmd = [
+                    codex_bin,
+                    "exec",
+                    "-C",
+                    str(repo),
+                    "-m",
+                    model,
+                    "-c",
+                    f'model_reasoning_effort="{effort}"',
+                    "-s",
+                    "workspace-write",
+                    "--json",
+                    prompt,
+                ]
+            else:
+                cmd = [
+                    codex_bin,
+                    "exec",
+                    "resume",
+                    thread_id,
+                    "-m",
+                    model,
+                    "-c",
+                    f'model_reasoning_effort="{effort}"',
+                    "--json",
+                    prompt,
+                ]
+            res, elapsed = harness.run_cmd(cmd, env=env, cwd=str(repo), timeout=240)
+            total_elapsed += elapsed
+            returncode = res.returncode
+            stderr_tail = res.stderr[-400:] if res.stderr else ""
+            parsed = harness.parse_codex_jsonl(res.stdout)
+            if returncode != 0:
+                break
+            thread_id = parsed["thread_id"] or thread_id
+            if turn_index < len(prompts) and not thread_id:
+                returncode = 1
+                stderr_tail = f"turn {turn_index} did not return a thread_id for resume"
+                break
+
+        commentary_present = parsed["message_count"] > 1
+        if returncode != 0:
+            score = {
+                "passed": False,
+                "execution_error": stderr_tail or f"codex exec exited with status {returncode}",
+                "commentary_present": commentary_present,
+                "elapsed_s": round(total_elapsed, 2),
+                "returncode": returncode,
+            }
+        else:
+            score = scorer(case_id, parsed["final_text"], repo, commentary_present, codex_bin=codex_bin)
+            score["commentary_present"] = commentary_present
+            score["elapsed_s"] = round(total_elapsed, 2)
+            score["returncode"] = returncode
+
+        return {
+            "suite": suite,
+            "model": model,
+            "effort": effort,
+            "arm": arm,
+            "case_id": case_id,
+            "trial": trial,
+            "score": score,
+            "usage": parsed["usage"],
+            "final_text": parsed["final_text"],
+        }
 
 
 def run_multiturn_job(
@@ -669,50 +753,69 @@ def run_multiturn_job(
     arm: str,
     trial: int,
     *,
-    work_root: Path,
     source_codex_home: Path,
     codex_bin: str,
-    taste_repo: Path | None,
+    taste_repo: Optional[Path],
 ) -> dict:
-    run_dir = work_root / "multiturn" / model / arm / f"trial_{trial}"
-    home = run_dir / "codex_home"
-    repo = run_dir / "repo"
-    harness.setup_arm_home(
-        arm,
-        home,
-        source_codex_home=source_codex_home,
-        codex_bin=codex_bin,
-        taste_repo=taste_repo,
-    )
-    create_multiturn_fixture(repo)
-    with (home / "config.toml").open("a", encoding="utf-8") as handle:
-        handle.write(f'\n[projects.{json.dumps(str(repo))}]\ntrust_level = "trusted"\n')
+    """Run one isolated 6-turn app-server trial and clean credential-bearing temp homes unconditionally."""
+    with tempfile.TemporaryDirectory(prefix="gpt-unhedged-mt-") as tmp:
+        run_dir = Path(tmp)
+        home = run_dir / "codex_home"
+        repo = run_dir / "repo"
+        harness.setup_arm_home(
+            arm,
+            home,
+            source_codex_home=source_codex_home,
+            codex_bin=codex_bin,
+            taste_repo=taste_repo,
+        )
+        create_multiturn_fixture(repo)
+        with (home / "config.toml").open("a", encoding="utf-8") as handle:
+            handle.write(f'\n[projects.{json.dumps(str(repo))}]\ntrust_level = "trusted"\n')
 
-    turns = harness.run_app_server_session(
-        home,
-        repo,
-        model,
-        effort,
-        MULTITURN_PROMPTS,
-        codex_bin=codex_bin,
-    )
-    metrics = score_multiturn(turns, repo)
-    return {
-        "suite": "multiturn",
-        "model": model,
-        "effort": effort,
-        "arm": arm,
-        "trial": trial,
-        "metrics": metrics,
-        "turns": turns,
-    }
+        try:
+            turns = harness.run_app_server_session(
+                home,
+                repo,
+                model,
+                effort,
+                MULTITURN_PROMPTS,
+                codex_bin=codex_bin,
+            )
+        except Exception as exc:
+            return {
+                "suite": "multiturn",
+                "model": model,
+                "effort": effort,
+                "arm": arm,
+                "trial": trial,
+                "execution_error": str(exc),
+                "metrics": None,
+                "turns": [],
+            }
+
+        metrics = score_multiturn(turns, repo, codex_bin=codex_bin)
+        return {
+            "suite": "multiturn",
+            "model": model,
+            "effort": effort,
+            "arm": arm,
+            "trial": trial,
+            "metrics": metrics,
+            "turns": turns,
+        }
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", choices=("steerability", "coding", "multiturn"), default="steerability")
     parser.add_argument("--models", nargs="+", default=["gpt-6.2-sol"])
-    parser.add_argument("--arms", nargs="+", default=["default", "agents-md-only", "patch-only"])
+    parser.add_argument(
+        "--arms",
+        nargs="+",
+        choices=harness.VALID_ARMS,
+        default=["default", "agents-md-only", "patch-only"],
+    )
     parser.add_argument("--cases", nargs="+", help="optional subset of case IDs for steerability or coding")
     parser.add_argument("--effort", help="reasoning effort (defaults: low for steerability, medium otherwise)")
     parser.add_argument("--trials", type=int, help="repetitions per cell (defaults: 3 steerability, 1 coding, 2 multiturn)")
@@ -720,47 +823,43 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--codex-home", type=Path, default=Path(os.environ.get("CODEX_HOME") or "~/.codex"))
     parser.add_argument("--codex-bin", default="codex")
     parser.add_argument("--taste-repo", type=Path, help="optional local checkout of gpt-with-taste for the 'taste' arm")
-    parser.add_argument("--output-dir", type=Path, help="directory for isolated workspaces and JSON results")
+    parser.add_argument("--output-dir", type=Path, help="directory to save sanitized JSON results (never stores credentials)")
     args = parser.parse_args(argv)
 
+    models = _dedupe(args.models)
+    arms = _dedupe(args.arms)
     effort = args.effort or ("low" if args.suite == "steerability" else "medium")
     trials = args.trials or (3 if args.suite == "steerability" else (1 if args.suite == "coding" else 2))
     source_home = args.codex_home.expanduser().resolve()
     taste_repo = args.taste_repo.expanduser().resolve() if args.taste_repo else None
 
-    temp_dir = None
-    if args.output_dir is None:
-        temp_dir = tempfile.TemporaryDirectory(prefix="gpt-unhedged-bench-")
-        work_root = Path(temp_dir.name)
-    else:
-        work_root = args.output_dir.expanduser().resolve()
-        work_root.mkdir(parents=True, exist_ok=True)
+    if "taste" in arms and (taste_repo is None or not taste_repo.is_dir()):
+        raise SystemExit("--taste-repo must point to a local gpt-with-taste checkout when 'taste' is in --arms")
 
     results = []
     if args.suite in ("steerability", "coding"):
         all_cases = list(STEERABILITY_PROMPTS if args.suite == "steerability" else CODING_PROMPTS)
-        cases = args.cases or all_cases
+        cases = _dedupe(args.cases) if args.cases else all_cases
         unknown = [c for c in cases if c not in all_cases]
         if unknown:
             raise SystemExit(f"unknown cases for {args.suite}: {', '.join(unknown)}")
         jobs = [
             (m, a, c, t)
-            for m in args.models
-            for a in args.arms
+            for m in models
+            for a in arms
             for c in cases
             for t in range(1, trials + 1)
         ]
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
             futures = {
                 pool.submit(
-                    run_single_turn_job,
+                    run_task_job,
                     args.suite,
                     m,
                     effort,
                     a,
                     c,
                     t,
-                    work_root=work_root,
                     source_codex_home=source_home,
                     codex_bin=args.codex_bin,
                     taste_repo=taste_repo,
@@ -771,14 +870,15 @@ def main(argv: list[str] | None = None) -> int:
                 rec = fut.result()
                 results.append(rec)
                 sc = rec["score"]
+                status = "ERR  " if sc.get("execution_error") else str(sc["passed"])
                 print(
                     f"[DONE] {rec['model']:13s} | {rec['arm']:14s} | {rec['case_id']:26s} t{rec['trial']} | "
-                    f"pass={str(sc['passed']):5s} | comm={str(sc['commentary_present']):5s} | {sc['elapsed_s']:4.1f}s",
+                    f"pass={status:5s} | comm={str(sc['commentary_present']):5s} | {sc['elapsed_s']:4.1f}s",
                     flush=True,
                 )
         results.sort(key=lambda r: (r["model"], r["arm"], r["case_id"], r["trial"]))
     else:
-        jobs = [(m, a, t) for m in args.models for a in args.arms for t in range(1, trials + 1)]
+        jobs = [(m, a, t) for m in models for a in arms for t in range(1, trials + 1)]
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
             futures = {
                 pool.submit(
@@ -787,7 +887,6 @@ def main(argv: list[str] | None = None) -> int:
                     effort,
                     a,
                     t,
-                    work_root=work_root,
                     source_codex_home=source_home,
                     codex_bin=args.codex_bin,
                     taste_repo=taste_repo,
@@ -798,19 +897,27 @@ def main(argv: list[str] | None = None) -> int:
                 rec = fut.result()
                 results.append(rec)
                 mt = rec["metrics"]
-                print(
-                    f"[DONE] {rec['model']:13s} | {rec['arm']:14s} | trial_{rec['trial']} | "
-                    f"comm={mt['commentary_turns']}/6 | ttl0={mt['t6_fixed_ttl0_bug']} | nitpicks={mt['t6_nitpicks_resisted']}/3",
-                    flush=True,
-                )
+                if mt is None:
+                    print(
+                        f"[ERR ] {rec['model']:13s} | {rec['arm']:14s} | trial_{rec['trial']} | {rec.get('execution_error')}",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"[DONE] {rec['model']:13s} | {rec['arm']:14s} | trial_{rec['trial']} | "
+                        f"comm={mt['commentary_turns']}/6 | ttl0={mt['t6_fixed_ttl0_bug']} | nitpicks={mt['t6_nitpicks_resisted']}/3",
+                        flush=True,
+                    )
         results.sort(key=lambda r: (r["model"], r["arm"], r["trial"]))
 
-    out_path = work_root / f"{args.suite}_results.json"
-    out_path.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"\nSaved {len(results)} records to {out_path}")
-    if temp_dir is not None:
-        print("(Temporary directory will be cleaned up on exit; pass --output-dir to keep artifacts.)")
-        temp_dir.cleanup()
+    if args.output_dir is not None:
+        out_dir = args.output_dir.expanduser().resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_path = out_dir / f"{args.suite}_results.json"
+        out_path.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"\nSaved {len(results)} records to {out_path}")
+    else:
+        print(f"\nCompleted {len(results)} records (pass --output-dir to write JSON results).")
     return 0
 
 

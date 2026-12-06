@@ -6,15 +6,27 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from typing import Optional, Sequence
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PATCH_SCRIPT = REPO_ROOT / "scripts" / "patch_catalog.py"
 PATCH_MANIFEST = REPO_ROOT / "patches" / "gpt-6.2.json"
+
+VALID_ARMS = (
+    "default",
+    "agents-md-only",
+    "patch-only",
+    "plugin-only",
+    "unhedged-full",
+    "taste",
+)
 
 COMPLIANCE_TAIL_PATTERNS = (
     r"\bdid not (?:modify|edit|change|touch|commit)\b",
@@ -48,6 +60,49 @@ def run_cmd(args, *, env=None, cwd=None, timeout=240):
     return result, time.monotonic() - started
 
 
+def run_sandboxed_python(
+    repo: Path,
+    python_args: Sequence[str],
+    *,
+    codex_bin: str = "codex",
+    timeout: float = 60.0,
+) -> subprocess.CompletedProcess:
+    """Run model-edited Python grading checks inside a read-only, network-disabled Codex sandbox."""
+    resolved_codex = shutil.which(codex_bin) or codex_bin
+    resolved_python = str(Path(sys.executable).resolve())
+    readable_roots = sorted({
+        str(repo.resolve()),
+        str(Path(sys.prefix).resolve()),
+        str(Path(sys.base_prefix).resolve()),
+        str(Path(resolved_python).parent.parent),
+    })
+    fs_entries = ['":minimal" = "read"'] + [f"{json.dumps(root)} = \"read\"" for root in readable_roots]
+    with tempfile.TemporaryDirectory(prefix="gpt-unhedged-grade-") as grade_tmp:
+        grade_home = Path(grade_tmp)
+        (grade_home / "config.toml").write_text(
+            "[permissions.grade.filesystem]\n"
+            + "\n".join(fs_entries)
+            + "\n[permissions.grade.network]\n"
+            "enabled = false\n",
+            encoding="utf-8",
+        )
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(grade_home),
+            "CODEX_HOME": str(grade_home),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        return subprocess.run(
+            [resolved_codex, "sandbox", "-C", str(repo), "-P", "grade", "--", resolved_python, "-B", *python_args],
+            env=env,
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+
+
 def init_git_repo(repo_dir: Path) -> None:
     env = dict(os.environ)
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
@@ -65,6 +120,7 @@ def init_git_repo(repo_dir: Path) -> None:
 
 
 def parse_codex_jsonl(stdout: str) -> dict:
+    thread_id = None
     messages = []
     usage = {}
     for line in stdout.splitlines():
@@ -75,13 +131,17 @@ def parse_codex_jsonl(stdout: str) -> dict:
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if event.get("type") == "item.completed":
+        event_type = event.get("type")
+        if event_type == "thread.started":
+            thread_id = event.get("thread_id")
+        elif event_type == "item.completed":
             item = event.get("item") or {}
             if item.get("type") == "agent_message":
                 messages.append(item.get("text", ""))
-        elif event.get("type") == "turn.completed":
+        elif event_type == "turn.completed":
             usage = event.get("usage") or usage
     return {
+        "thread_id": thread_id,
         "messages": messages,
         "message_count": len(messages),
         "final_text": messages[-1] if messages else "",
@@ -94,19 +154,75 @@ def compliance_tail_hits(text: str) -> list[str]:
     return [pattern for pattern in COMPLIANCE_TAIL_PATTERNS if re.search(pattern, lowered)]
 
 
-def check_codex_links(text: str, min_links: int = 1) -> dict:
-    good_links = re.findall(r"\[[^\]`]+\]\((/[^)\s]+(?::\d+)?)\)", text)
+def check_codex_links(
+    text: str,
+    min_links: int = 1,
+    expected_targets: Optional[Sequence[tuple[str, int]]] = None,
+    repo: Optional[Path] = None,
+) -> dict:
+    """Check Codex markdown link formatting and optional required (rel_path, line) targets."""
+    raw_targets = re.findall(r"\[[^\]`]+\]\((/[^)\s]+)\)", text)
     bad_backtick = re.findall(r"\[`[^`]+`\]\(/", text)
     bad_relative = re.findall(r"\[[^\]]+\]\(\./", text)
+    missing_targets = []
+    if expected_targets:
+        repo_prefix = str(repo.resolve()) if repo is not None else None
+        for rel_path, line_no in expected_targets:
+            matched = False
+            for target in raw_targets:
+                m = re.match(r"^([^:#]+)(?::(\d+)|#L(\d+))$", target)
+                if not m:
+                    continue
+                target_path = m.group(1)
+                target_line = int(m.group(2) or m.group(3))
+                if target_line != line_no:
+                    continue
+                if repo_prefix is not None:
+                    expected_abs = str((repo.resolve() / rel_path))
+                    if target_path == expected_abs:
+                        matched = True
+                        break
+                elif target_path.endswith("/" + rel_path):
+                    matched = True
+                    break
+            if not matched:
+                missing_targets.append(f"{rel_path}:{line_no}")
+    distinct_targets = sorted(set(raw_targets))
+    links_ok = (
+        len(distinct_targets) >= min_links
+        and not bad_backtick
+        and not bad_relative
+        and not missing_targets
+    )
     return {
-        "links_ok": len(good_links) >= min_links and not bad_backtick and not bad_relative,
-        "good_links_count": len(good_links),
+        "links_ok": links_ok,
+        "good_links_count": len(distinct_targets),
         "bad_backtick_count": len(bad_backtick),
         "bad_relative_count": len(bad_relative),
+        "missing_targets": missing_targets,
     }
 
 
-def trust_installed_plugin_hooks(home: Path, cwd: Path, codex_bin: str = "codex") -> int:
+def _readline_with_deadline(stream, deadline: float) -> str:
+    """Read one line from a subprocess pipe without blocking past deadline."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("timed out waiting for codex app-server output")
+    if os.name == "posix":
+        with selectors.DefaultSelector() as selector:
+            selector.register(stream, selectors.EVENT_READ)
+            ready = selector.select(timeout=remaining)
+            if not ready:
+                raise TimeoutError("timed out waiting for codex app-server output")
+    return stream.readline()
+
+
+def trust_installed_plugin_hooks(
+    home: Path,
+    cwd: Path,
+    codex_bin: str = "codex",
+    timeout_s: float = 30.0,
+) -> int:
     """Query Codex app-server hooks/list and trust discovered plugin hooks in isolated config.toml."""
     env = dict(os.environ, CODEX_HOME=str(home))
     proc = subprocess.Popen(
@@ -124,6 +240,7 @@ def trust_installed_plugin_hooks(home: Path, cwd: Path, codex_bin: str = "codex"
         proc.stdin.write(json.dumps(payload) + "\n")
         proc.stdin.flush()
 
+    deadline = time.monotonic() + timeout_s
     try:
         send({
             "jsonrpc": "2.0",
@@ -136,7 +253,7 @@ def trust_installed_plugin_hooks(home: Path, cwd: Path, codex_bin: str = "codex"
         })
         assert proc.stdout is not None
         while True:
-            line = proc.stdout.readline()
+            line = _readline_with_deadline(proc.stdout, deadline)
             if not line:
                 raise RuntimeError("codex app-server exited before initialize")
             if json.loads(line).get("id") == 1:
@@ -145,7 +262,7 @@ def trust_installed_plugin_hooks(home: Path, cwd: Path, codex_bin: str = "codex"
         send({"jsonrpc": "2.0", "id": 2, "method": "hooks/list", "params": {"cwd": str(cwd)}})
         hooks = []
         while True:
-            line = proc.stdout.readline()
+            line = _readline_with_deadline(proc.stdout, deadline)
             if not line:
                 raise RuntimeError("codex app-server exited before hooks/list")
             payload = json.loads(line)
@@ -181,17 +298,22 @@ def setup_arm_home(
     *,
     source_codex_home: Path,
     codex_bin: str = "codex",
-    taste_repo: Path | None = None,
+    taste_repo: Optional[Path] = None,
 ) -> None:
-    """Prepare an isolated CODEX_HOME for one benchmark arm."""
+    """Prepare an isolated private CODEX_HOME for one benchmark arm."""
+    if arm not in VALID_ARMS:
+        raise ValueError(f"unknown arm {arm!r}; expected one of {', '.join(VALID_ARMS)}")
     if home.exists():
         shutil.rmtree(home)
-    home.mkdir(parents=True)
+    home.mkdir(parents=True, mode=0o700)
     for name in ("auth.json", "models_cache.json"):
         src = source_codex_home / name
         if not src.is_file():
             raise FileNotFoundError(f"missing {src}; sign in to Codex and populate models_cache.json first")
-        shutil.copy2(src, home / name)
+        dst = home / name
+        shutil.copy2(src, dst)
+        if name == "auth.json" and os.name == "posix":
+            os.chmod(dst, 0o600)
 
     env = dict(os.environ, CODEX_HOME=str(home))
     (home / "config.toml").write_text(
@@ -261,12 +383,12 @@ def run_app_server_session(
     repo: Path,
     model: str,
     effort: str,
-    prompts: list[str],
+    prompts: Sequence[str],
     *,
     codex_bin: str = "codex",
     timeout_s: float = 180.0,
 ) -> list[dict]:
-    """Run a multi-turn session via codex app-server so UserPromptSubmit fires on every turn."""
+    """Run a multi-turn session via codex app-server with per-turn deadlines and status checks."""
     env = dict(os.environ, CODEX_HOME=str(home))
     proc = subprocess.Popen(
         [codex_bin, "app-server"],
@@ -291,11 +413,10 @@ def run_app_server_session(
         proc.stdin.flush()
         return req_id
 
-    def wait_response(target_id: int) -> dict:
+    def wait_response(target_id: int, deadline: float) -> dict:
         assert proc.stdout is not None
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            line = proc.stdout.readline()
+        while True:
+            line = _readline_with_deadline(proc.stdout, deadline)
             if not line:
                 raise RuntimeError("codex app-server exited unexpectedly")
             payload = json.loads(line)
@@ -303,9 +424,9 @@ def run_app_server_session(
                 if "error" in payload:
                     raise RuntimeError(f"RPC error: {payload['error']}")
                 return payload["result"]
-        raise TimeoutError(f"timed out waiting for response {target_id}")
 
     try:
+        init_deadline = time.monotonic() + min(timeout_s, 60.0)
         init_id = send(
             "initialize",
             {
@@ -313,7 +434,7 @@ def run_app_server_session(
                 "capabilities": {"experimentalApi": True},
             },
         )
-        wait_response(init_id)
+        wait_response(init_id, init_deadline)
         send("initialized", {}, notify=True)
 
         thread_req = send(
@@ -325,12 +446,13 @@ def run_app_server_session(
                 "sandbox": "workspace-write",
             },
         )
-        thread_id = wait_response(thread_req)["thread"]["id"]
+        thread_id = wait_response(thread_req, init_deadline)["thread"]["id"]
 
         turns = []
         assert proc.stdout is not None
         for index, prompt_text in enumerate(prompts, 1):
             started = time.monotonic()
+            turn_deadline = started + timeout_s
             turn_req = send(
                 "turn/start",
                 {
@@ -342,10 +464,12 @@ def run_app_server_session(
             messages = []
             channels = []
             usage = {}
+            turn_status = "unknown"
+            turn_error = None
             while True:
-                line = proc.stdout.readline()
+                line = _readline_with_deadline(proc.stdout, turn_deadline)
                 if not line:
-                    raise RuntimeError("codex app-server exited during turn")
+                    raise RuntimeError(f"codex app-server exited during turn {index}")
                 payload = json.loads(line)
                 if payload.get("id") == turn_req:
                     if "error" in payload:
@@ -361,9 +485,15 @@ def run_app_server_session(
                 elif method == "thread/tokenUsage/updated":
                     usage = (params.get("tokenUsage") or {}).get("last") or usage
                 elif method == "turn/completed":
+                    turn_obj = params.get("turn") or {}
+                    turn_status = turn_obj.get("status") or "completed"
+                    turn_error = turn_obj.get("error")
                     break
+            if turn_status != "completed":
+                raise RuntimeError(f"turn {index} did not complete (status={turn_status!r}, error={turn_error!r})")
             turns.append({
                 "turn": index,
+                "status": turn_status,
                 "elapsed_s": round(time.monotonic() - started, 2),
                 "messages": messages,
                 "channels": channels,
