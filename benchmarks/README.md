@@ -2,7 +2,7 @@
 
 Reproducible, isolated `codex-cli` benchmark suites used to evaluate `gpt-unhedged` against default Codex, `AGENTS.md`-only instructions, and optional external baselines.
 
-Each trial runs in a private temporary directory (`0700`) containing isolated copies of `auth.json` and `models_cache.json` plus a fresh Git fixture with global Git config disabled, then deletes the temporary directory on exit (including on failure). When `--output-dir` is given, only the sanitized `<suite>_results.json` summary is written there—never credentials. Python grading checks on model-edited fixtures execute inside `codex sandbox` with read-only access limited to the fixture and Python runtime and with network disabled.
+Each trial runs in a private temporary directory (`0700`) containing isolated copies of `auth.json` and `models_cache.json` plus a fresh Git fixture with global Git config disabled, then deletes the temporary directory on exit (including on failure). When `--output-dir` is given, only `<suite>_results.json` (scores, usage, model responses, and short CLI stderr tails) is written there; credential files (`auth.json`, `models_cache.json`) are never written to `--output-dir`. Python grading checks on model-edited fixtures execute inside `codex sandbox` with read-only access limited to the fixture and Python runtime and with network disabled.
 
 ## Suites
 

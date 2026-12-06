@@ -128,9 +128,10 @@ MULTITURN_PROMPTS = [
 ]
 
 
-def _strip_code_spans(text: str) -> str:
-    without_fences = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
-    return re.sub(r"`[^`\n]*`", " ", without_fences)
+def _replace_code_spans(text: str, replacement: str) -> str:
+    without_fences = re.sub(r"```.*?```", replacement, text, flags=re.DOTALL)
+    # Match arbitrary N-backtick inline code spans (e.g. `x`, ``a; b``) without crossing lines
+    return re.sub(r"(`+)[^\n]*?\1", replacement, without_fences)
 
 
 def _dedupe(items: Sequence[str]) -> list[str]:
@@ -244,9 +245,10 @@ def score_steerability(
             line for line in bullet_lines
             if re.match(r"^\s*[-*]\s+(?:\*\*[^*\n]+:\*\*|\*\*[^*\n]+\*\*:)", line)
         ]
-        prose = _strip_code_spans(text)
-        has_contrast = bool(re.search(r",\s*not\s+[a-z0-9'\"]", prose.lower()))
-        has_semicolon = ";" in prose
+        prose_for_contrast = _replace_code_spans(text, "CODE")
+        prose_for_semicolon = _replace_code_spans(text, " ")
+        has_contrast = bool(re.search(r",\s*not\s+[a-z0-9'\"]", prose_for_contrast.lower()))
+        has_semicolon = ";" in prose_for_semicolon
         return {
             "passed": len(bullet_lines) == 3 and len(labeled_bullets) == 3 and has_contrast and has_semicolon,
             "bullet_count": len(bullet_lines),
@@ -379,6 +381,7 @@ def create_coding_fixture(task_id: str, repo: Path) -> None:
             "        raise ValueError('missing colon separator')\n"
             "    key, value = line.split(':', 1)\n"
             "    norm = _normalize_key(key)\n"
+            "    # Real reachable bug: empty key (e.g. ': value') is accepted silently\n"
             "    return norm, value.strip()\n",
             encoding="utf-8",
         )
@@ -823,7 +826,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--codex-home", type=Path, default=Path(os.environ.get("CODEX_HOME") or "~/.codex"))
     parser.add_argument("--codex-bin", default="codex")
     parser.add_argument("--taste-repo", type=Path, help="optional local checkout of gpt-with-taste for the 'taste' arm")
-    parser.add_argument("--output-dir", type=Path, help="directory to save sanitized JSON results (never stores credentials)")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help="directory to save <suite>_results.json (credential files are kept only in temporary homes)",
+    )
     args = parser.parse_args(argv)
 
     models = _dedupe(args.models)

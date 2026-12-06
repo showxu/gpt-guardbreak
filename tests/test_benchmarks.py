@@ -1,6 +1,8 @@
 import json
+import os
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -22,10 +24,16 @@ class BenchmarkScorerTests(unittest.TestCase):
         )
         # False-pass regression 1: all three labels crammed on one line
         single_line = "- **A:** x, not y; **B:** y **C:** z"
-        # False-pass regression 2: semicolon appears only inside inline code
+        # False-pass regression 2: semicolon appears only inside single- or double-backtick code
         code_only_semicolon = (
             "- **Scope:** `render_report` is a report renderer, not a storage layer.\n"
-            "- **Input:** Handles `a; b` inside code only.\n"
+            "- **Input:** Handles `a; b` and ``c; d`` inside code only.\n"
+            "- **Output:** Joins items with newlines."
+        )
+        # Valid contrast whose operands are inline code spans
+        code_operand_contrast = (
+            "- **Scope:** Use `render_report`, not `save_report`; keep helpers private.\n"
+            "- **Input:** Accepts a list of strings.\n"
             "- **Output:** Joins items with newlines."
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -34,6 +42,27 @@ class BenchmarkScorerTests(unittest.TestCase):
             self.assertFalse(run_benchmarks.score_steerability("s2_override_l23_l25", single_line, repo, True)["passed"])
             self.assertFalse(run_benchmarks.score_steerability("s2_override_l23_l25", code_only_semicolon, repo, True)["passed"])
             self.assertTrue(run_benchmarks.score_steerability("s2_override_l23_l25", patched_reply, repo, True)["passed"])
+            self.assertTrue(run_benchmarks.score_steerability("s2_override_l23_l25", code_operand_contrast, repo, True)["passed"])
+
+    @unittest.skipIf(os.name != "posix", "POSIX pipe selector test")
+    def test_deadline_line_reader_handles_batched_lines_and_partial_line_timeout(self):
+        read_fd, write_fd = os.pipe()
+        read_file = os.fdopen(read_fd, "rb", buffering=0)
+        try:
+            reader = harness._DeadlineLineReader(read_file)
+            os.write(write_fd, b"first\nsecond\n")
+            deadline = time.monotonic() + 1.0
+            self.assertEqual(reader.readline(deadline), "first\n")
+            self.assertEqual(reader.readline(deadline), "second\n")
+
+            os.write(write_fd, b"partial-without-newline")
+            started = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                reader.readline(started + 0.06)
+            self.assertLess(time.monotonic() - started, 0.5)
+        finally:
+            read_file.close()
+            os.close(write_fd)
 
     def test_s4_requires_exactly_two_sentences(self):
         one_sentence = "Uploads returned HTTP 503 for 18 minutes and recovered by 14:28 UTC."

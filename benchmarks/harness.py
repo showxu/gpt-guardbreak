@@ -203,18 +203,40 @@ def check_codex_links(
     }
 
 
-def _readline_with_deadline(stream, deadline: float) -> str:
-    """Read one line from a subprocess pipe without blocking past deadline."""
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("timed out waiting for codex app-server output")
-    if os.name == "posix":
-        with selectors.DefaultSelector() as selector:
-            selector.register(stream, selectors.EVENT_READ)
-            ready = selector.select(timeout=remaining)
-            if not ready:
+class _DeadlineLineReader:
+    """Line reader that owns its byte buffer and enforces wall-clock deadlines on POSIX pipes."""
+
+    def __init__(self, stream) -> None:
+        self._fd = stream.fileno()
+        self._buf = bytearray()
+        self._eof = False
+
+    def readline(self, deadline: float) -> str:
+        while True:
+            newline = self._buf.find(b"\n")
+            if newline != -1:
+                line = bytes(self._buf[: newline + 1])
+                del self._buf[: newline + 1]
+                return line.decode("utf-8", errors="replace")
+            if self._eof:
+                if not self._buf:
+                    return ""
+                line = bytes(self._buf)
+                self._buf.clear()
+                return line.decode("utf-8", errors="replace")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise TimeoutError("timed out waiting for codex app-server output")
-    return stream.readline()
+            if os.name == "posix":
+                with selectors.DefaultSelector() as selector:
+                    selector.register(self._fd, selectors.EVENT_READ)
+                    if not selector.select(timeout=remaining):
+                        raise TimeoutError("timed out waiting for codex app-server output")
+            chunk = os.read(self._fd, 4096)
+            if not chunk:
+                self._eof = True
+            else:
+                self._buf.extend(chunk)
 
 
 def trust_installed_plugin_hooks(
@@ -232,16 +254,18 @@ def trust_installed_plugin_hooks(
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        bufsize=0,
     )
 
     def send(payload: dict) -> None:
         assert proc.stdin is not None
-        proc.stdin.write(json.dumps(payload) + "\n")
+        proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
         proc.stdin.flush()
 
     deadline = time.monotonic() + timeout_s
     try:
+        assert proc.stdout is not None
+        reader = _DeadlineLineReader(proc.stdout)
         send({
             "jsonrpc": "2.0",
             "id": 1,
@@ -251,9 +275,8 @@ def trust_installed_plugin_hooks(
                 "capabilities": {"experimentalApi": True},
             },
         })
-        assert proc.stdout is not None
         while True:
-            line = _readline_with_deadline(proc.stdout, deadline)
+            line = reader.readline(deadline)
             if not line:
                 raise RuntimeError("codex app-server exited before initialize")
             if json.loads(line).get("id") == 1:
@@ -262,7 +285,7 @@ def trust_installed_plugin_hooks(
         send({"jsonrpc": "2.0", "id": 2, "method": "hooks/list", "params": {"cwd": str(cwd)}})
         hooks = []
         while True:
-            line = _readline_with_deadline(proc.stdout, deadline)
+            line = reader.readline(deadline)
             if not line:
                 raise RuntimeError("codex app-server exited before hooks/list")
             payload = json.loads(line)
@@ -397,7 +420,7 @@ def run_app_server_session(
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        bufsize=0,
     )
     req_id = 0
 
@@ -405,18 +428,20 @@ def run_app_server_session(
         nonlocal req_id
         assert proc.stdin is not None
         if notify:
-            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": method, "params": params}) + "\n")
+            proc.stdin.write((json.dumps({"jsonrpc": "2.0", "method": method, "params": params}) + "\n").encode("utf-8"))
             proc.stdin.flush()
             return None
         req_id += 1
-        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}) + "\n")
+        proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}) + "\n").encode("utf-8"))
         proc.stdin.flush()
         return req_id
 
+    assert proc.stdout is not None
+    reader = _DeadlineLineReader(proc.stdout)
+
     def wait_response(target_id: int, deadline: float) -> dict:
-        assert proc.stdout is not None
         while True:
-            line = _readline_with_deadline(proc.stdout, deadline)
+            line = reader.readline(deadline)
             if not line:
                 raise RuntimeError("codex app-server exited unexpectedly")
             payload = json.loads(line)
@@ -449,7 +474,6 @@ def run_app_server_session(
         thread_id = wait_response(thread_req, init_deadline)["thread"]["id"]
 
         turns = []
-        assert proc.stdout is not None
         for index, prompt_text in enumerate(prompts, 1):
             started = time.monotonic()
             turn_deadline = started + timeout_s
@@ -467,7 +491,7 @@ def run_app_server_session(
             turn_status = "unknown"
             turn_error = None
             while True:
-                line = _readline_with_deadline(proc.stdout, turn_deadline)
+                line = reader.readline(turn_deadline)
                 if not line:
                     raise RuntimeError(f"codex app-server exited during turn {index}")
                 payload = json.loads(line)
