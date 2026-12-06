@@ -9,9 +9,9 @@ Use either layer on its own or install both:
 
 ## Why three lines?
 
-OpenAI's GPT-6.2 in ChatGPT System Card reports steerability pass rates of **61.4% → 60.6% → 48.6%** for GPT-5.6 Sol, GPT-6 Sol, and GPT-6.2 Sol on its targeted ChatGPT cases. Those figures describe OpenAI's evaluation. The effect of this patch on that evaluation is unmeasured. [System Card, Figure 5](https://deploymentsafety.openai.com/gpt-6-2-chatgpt/gpt-6-2-chatgpt.pdf#page=23)
+OpenAI's GPT-6.2 in ChatGPT System Card reports steerability pass rates of **61.4% → 60.6% → 48.6%** for GPT-5.6 Sol, GPT-6 Sol, and GPT-6.2 Sol on its targeted ChatGPT cases. Those figures describe OpenAI's evaluation. The effect of this patch on that evaluation is unmeasured. [OpenAI, *GPT-6.2 in ChatGPT System Card*, §5.1.1.1, Figure 5, printed p. 20](https://deploymentsafety.openai.com/gpt-6-2-chatgpt/gpt-6-2-chatgpt.pdf#page=21)
 
-Codex's configuration source discourages replacing the built-in instructions through `model_instructions_file`. The catalog patch retains the surrounding harness guidance, including tool use, editing and verification, worktree conventions, permissions, and user communication. The reference harness spans roughly 198 lines and its length can vary with the catalog version. The three anchors come from GPT-6.2 instructions, so the patch is scoped to the `gpt-6.2-` slug prefix and stops if any anchor is missing or ambiguous. [Codex configuration source](https://github.com/openai/codex/blob/81a17bb/codex-rs/core/src/config/mod.rs#L802-L806)
+Codex's configuration source discourages replacing the built-in instructions through `model_instructions_file` ("will likely degrade model performance"). On `codex-cli 0.172.0`, the inspected `gpt-6.2-*` instruction template spans 201 lines; the catalog patch edits 3 lines and retains the other 198 lines of built-in guidance, including tool use, editing and verification, worktree conventions, permissions, and user communication (lengths can vary across catalog versions). The three anchors come from GPT-6.2 instructions, so the patch is scoped to the `gpt-6.2-` slug prefix and stops if any anchor is missing or ambiguous. [Codex configuration source](https://github.com/openai/codex/blob/81a17bb/codex-rs/core/src/config/mod.rs#L802-L806)
 
 ## Quickstart
 
