@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch three GPT-6.2 instruction lines in a local Codex model catalog."""
+"""Patch selected GPT-6.2 instruction lines in a local Codex model catalog."""
 
 import argparse
 from contextlib import contextmanager

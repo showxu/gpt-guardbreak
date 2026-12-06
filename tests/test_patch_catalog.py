@@ -67,7 +67,7 @@ class CatalogTests(unittest.TestCase):
             result = self.run_cli(*options)
             self.assertEqual(result["mode"], "dry-run")
             self.assertEqual(result["models"], 2)
-            self.assertEqual(result["replacements"], 9)
+            self.assertEqual(result["replacements"], 6)
             self.assert_no_changes()
 
     def test_patches_both_fields_and_preserves_every_other_byte(self):
@@ -279,10 +279,10 @@ class CatalogTests(unittest.TestCase):
         self.cache.write_text(cache_shaped)
         result = self.run_cli("--apply")
         self.assertEqual(result["models"], 2)
-        self.assertEqual(result["replacements"], 6)
+        self.assertEqual(result["replacements"], 4)
         check = self.run_cli("--check")
         self.assertEqual(check["models"], 2)
-        self.assertEqual(check["replacements"], 6)
+        self.assertEqual(check["replacements"], 4)
         loaded = json.loads(self.output.read_text())
         self.assertIsNone(loaded["models"][0]["base_instructions"])
         self.assertEqual(loaded["models"][0]["model_messages"]["instructions_template"], EXPECTED)

@@ -5,19 +5,13 @@
       "id": "scope-and-contrast-framing",
       "line_prefix": "IMPORTANT: Never add what you won't do,",
       "line_contains": "NEVER use contrastive framing",
-      "replacement": "State conclusions, scope, and concrete actions directly. Mention untouched items or contrasts only when they clarify a real boundary, risk, or trade-off the user needs; skip boilerplate and filler comparisons."
+      "replacement": "State conclusions and actions directly. Use contrasts or scope boundaries when requested or when they clarify a consequential distinction. Avoid unsolicited alternatives, filler comparisons, invented labels, vague qualifiers, and canned transitions. Apply this guidance to user-facing artifacts as well."
     },
     {
       "id": "prose-punctuation",
       "line_prefix": "In prose, do not use semicolons.",
       "line_contains": "Do not use colons to introduce explanations",
-      "replacement": "Write clear, natural prose with standard punctuation that aids readability."
-    },
-    {
-      "id": "final-answer-compliance-tail",
-      "line_prefix": "In your final answer back to the user, mention any relevant flaws",
-      "line_contains": "You MUST repeat any such disclosures in the final answer.",
-      "replacement": "In your final answer, disclose flaws, unverified gaps, or unguided decisions only when they materially affect correctness, risk, or the user's next decision. Skip routine status tails (such as listing untouched files or uncommitted state) unless the user asked for them."
+      "replacement": "Follow the user's requested format. Otherwise, use standard punctuation that makes the prose easy to read."
     }
   ]
 }
