@@ -1,0 +1,7 @@
+{
+  "name": "gpt-unhedged",
+  "version": "0.1.0",
+  "description": "Optional turn-boundary reminders for user turns, subagent starts, and collaboration waits without replacing Codex base instructions.",
+  "license": "MIT",
+  "hooks": "./hooks/hooks.json"
+}
