@@ -2,9 +2,10 @@
 
 Adjust selected GPT-6.2 writing-style rules in Codex's local model catalog while keeping the rest of the built-in Codex harness intact.
 
-This repository provides two independent components:
+This repository provides three ways to use the patch and optional hooks:
 
 - **Catalog patch (primary).** Updates the contrast/scope framing and prose punctuation rules in local `gpt-6.2-*` catalog entries (`patches/gpt-6.2.json`) via `scripts/patch_catalog.py`.
+- **Agent Skill (optional).** Packages `scripts/patch_catalog.py`, `patches/gpt-6.2.json`, and the apply/verify/restore workflow as a self-contained skill under `skills/gpt-unhedged/`.
 - **Codex plugin (optional).** Provides event-driven reminders for user turns, subagent starts, and completed collaboration waits without replacing base instructions. It is optional and not required for the catalog patch; see [benchmarks/README.md](benchmarks/README.md) for recorded single-turn and multi-turn results.
 
 ## How it works
@@ -38,6 +39,10 @@ python3 scripts/patch_catalog.py --restore
 ```
 
 Use `--codex-home` to target a different home, `--output` to choose a custom catalog path (pass the same `--output` to `--check`; `--restore` reads it from the receipt), and `--json` for machine-readable output. If an interrupted run leaves an empty `.gpt-unhedged-lock` directory in the Codex home, remove it once no patcher is running and retry.
+
+### Install as an Agent Skill (optional)
+
+`skills/gpt-unhedged/` is a self-contained Agent Skill bundle containing `SKILL.md`, `scripts/patch_catalog.py`, and `patches/gpt-6.2.json`. You can install it with your preferred skill installer (for example `npx skills add showxu/gpt-unhedged`) or copy `skills/gpt-unhedged/` into your agent's skills directory so an agent can run the preview, apply, check, refresh, and restore steps on demand.
 
 ### Install the plugin (optional)
 
