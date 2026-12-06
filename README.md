@@ -62,7 +62,7 @@ Reproducible evaluation scripts (`steerability`, `coding`, and 6-turn `multiturn
 
 ## References and acknowledgments
 
-- [NB-Corp/gpt-with-taste](https://github.com/NB-Corp/gpt-with-taste) — highlighted Codex built-in prompt friction and turn-boundary hook patterns
+- [gpt-with-taste](https://github.com/NB-Corp/gpt-with-taste) — highlighted Codex built-in prompt friction and turn-boundary hook patterns
 - [r/codex discussion](https://www.reddit.com/r/codex/comments/1u0y0jv/new_restrictive_system_prompt/) — community discussion of GPT-6.2 built-in constraints
 - [OpenAI, *GPT-6.2 in ChatGPT System Card*, §5.1.1.1, Figure 5](https://deploymentsafety.openai.com/gpt-6-2-chatgpt/gpt-6-2-chatgpt.pdf#page=21)
 
