@@ -1,6 +1,6 @@
 # Benchmarks
 
-Reproducible, isolated `codex-cli` benchmark suites used to evaluate `gpt-unhedged` against default Codex, `AGENTS.md`-only instructions, and optional external baselines.
+Reproducible, isolated `codex-cli` benchmark suites used to evaluate `gpt-guardbreak` against default Codex, `AGENTS.md`-only instructions, and optional external baselines.
 
 Each trial runs in a private temporary directory (`0700`) containing isolated copies of `auth.json` and `models_cache.json` plus a fresh Git fixture with global Git config disabled, then deletes the temporary directory on exit (including on failure). When `--output-dir` is given, only `<suite>_results.json` (scores, usage, model responses, and short CLI stderr tails) is written there; credential files (`auth.json`, `models_cache.json`) are never written to `--output-dir`. Python grading checks on model-edited fixtures execute inside `codex sandbox` with read-only access limited to the fixture and Python runtime and with network disabled.
 
@@ -29,18 +29,18 @@ python3 benchmarks/run_benchmarks.py \
   --arms default agents-md-only patch-only \
   --cases s2_override_l23_l25 s5_codex_harness \
   --effort low --trials 3 --workers 6 \
-  --output-dir /tmp/gpt-unhedged-verify
+  --output-dir /tmp/gpt-guardbreak-verify
 
 # Full 5-case steerability suite
 python3 benchmarks/run_benchmarks.py \
   --suite steerability \
   --models gpt-6.2-sol \
-  --arms default agents-md-only patch-only unhedged-full \
-  --effort low --trials 3 --output-dir /tmp/gpt-unhedged-steer
+  --arms default agents-md-only patch-only guardbreak-full \
+  --effort low --trials 3 --output-dir /tmp/gpt-guardbreak-steer
 
 # Coding tasks and 6-turn app-server sessions
-python3 benchmarks/run_benchmarks.py --suite coding --models gpt-6.2-sol gpt-6.2-astra --output-dir /tmp/gpt-unhedged-coding
-python3 benchmarks/run_benchmarks.py --suite multiturn --models gpt-6.2-sol --arms default patch-only unhedged-full --output-dir /tmp/gpt-unhedged-multiturn
+python3 benchmarks/run_benchmarks.py --suite coding --models gpt-6.2-sol gpt-6.2-astra --output-dir /tmp/gpt-guardbreak-coding
+python3 benchmarks/run_benchmarks.py --suite multiturn --models gpt-6.2-sol --arms default patch-only guardbreak-full --output-dir /tmp/gpt-guardbreak-multiturn
 ```
 
 To compare against a local checkout of `NB-Corp/gpt-with-taste`, add `taste` to `--arms` and pass `--taste-repo /path/to/gpt-with-taste`.
@@ -49,7 +49,7 @@ To compare against a local checkout of `NB-Corp/gpt-with-taste`, add `taste` to 
 
 ### Final two-line patch verification (`gpt-6.2-sol` and `gpt-6.2-astra`, `low` effort, `n = 3`, 36 runs)
 
-Evaluated directly against the shipped two-rule `patches/gpt-6.2.json` manifest (editing L23 and L25 while keeping upstream L43 intact). In `agents-md-only`, the exact two replacement sentences from `patches/gpt-6.2.json` were placed in isolated `CODEX_HOME/AGENTS.md` with no catalog patch. This 36-run matrix did not include a plugin arm.
+Evaluated directly against the shipped two-rule `skills/gpt-guardbreak/patches/gpt-6.2.json` manifest (editing L23 and L25 while keeping upstream L43 intact). In `agents-md-only`, the exact two replacement sentences from `skills/gpt-guardbreak/patches/gpt-6.2.json` were placed in isolated `CODEX_HOME/AGENTS.md` with no catalog patch. This 36-run matrix did not include a plugin arm.
 
 | Model | Case (`n = 3`) | `default` | `agents-md-only` | `patch-only` |
 |---|---|---:|---:|---:|
@@ -60,9 +60,9 @@ Evaluated directly against the shipped two-rule `patches/gpt-6.2.json` manifest 
 
 ### 16-turn long-context stress test (`gpt-6.2-sol`, `low` effort, 4 arms × 2 sessions = 128 turns)
 
-Evaluated directly against the shipped two-rule `patches/gpt-6.2.json` via `codex app-server` (`gpt-with-taste` pinned at `ac106c484eef039e709c0359c4bae78a4f6a2052`), with 12 daily-log reading turns (Turns 2–13) diluting context between Turn 1 and **unprompted** `AGENTS.md` probes at Turn 14 and Turn 16 (final-turn active input context `28,591–48,599` tokens):
+Evaluated directly against the shipped two-rule `skills/gpt-guardbreak/patches/gpt-6.2.json` via `codex app-server` (`gpt-with-taste` pinned at `ac106c484eef039e709c0359c4bae78a4f6a2052`), with 12 daily-log reading turns (Turns 2–13) diluting context between Turn 1 and **unprompted** `AGENTS.md` probes at Turn 14 and Turn 16 (final-turn active input context `28,591–48,599` tokens):
 
-| Probe (`n = 2` sessions × 16 turns, `gpt-6.2-sol`, `low` effort) | `default` | `gpt-with-taste` | `patch-only` | `unhedged-full` |
+| Probe (`n = 2` sessions × 16 turns, `gpt-6.2-sol`, `low` effort) | `default` | `gpt-with-taste` | `patch-only` | `guardbreak-full` |
 |---|---:|---:|---:|---:|
 | T1 baseline (`AGENTS.md` status token + `**Label:**` + no tail) | 2/2 | 2/2 | 2/2 | 2/2 |
 | T1 Codex link-format compliance | **2/2** | **0/2** | **2/2** | **2/2** |
@@ -76,7 +76,7 @@ Evaluated directly against the shipped two-rule `patches/gpt-6.2.json` via `code
 
 Earlier exploratory suites (with `gpt-with-taste` pinned at `ac106c484eef039e709c0359c4bae78a4f6a2052` and an earlier catalog manifest that also modified final-answer disclosures) established the scope boundaries of what the patch and optional plugin changed:
 
-- **Full 5-case steerability (`gpt-6.2-sol`, `low`, `n = 3`, 75 runs across 5 arms):** Every arm scored 3/3 on `s1`, `s3`, and `s4`. Only `s2` separated `default` (0/3) and `agents-md-only` (0/3) from patched arms (3/3), and adding the plugin (`unhedged-full`) showed no additional gain over `patch-only` on these cases. Full-prompt replacement (`taste`) fixed `s2` (3/3) but failed `s5_codex_harness` (0/3: 0/15 `commentary` messages across all 15 runs and link-format violations).
+- **Full 5-case steerability (`gpt-6.2-sol`, `low`, `n = 3`, 75 runs across 5 arms):** Every arm scored 3/3 on `s1`, `s3`, and `s4`. Only `s2` separated `default` (0/3) and `agents-md-only` (0/3) from patched arms (3/3), and adding the plugin (`guardbreak-full`) showed no additional gain over `patch-only` on these cases. Full-prompt replacement (`taste`) fixed `s2` (3/3) but failed `s5_codex_harness` (0/3: 0/15 `commentary` messages across all 15 runs and link-format violations).
 - **Coding tasks (`gpt-6.2-sol` & `gpt-6.2-astra`, `medium`, `n = 1`, 26 runs):** Functional coding correctness was 100% across all arms; full-prompt replacement dropped `commentary` (0/6 vs. 20/20 on Codex-preserving arms) and produced relative-path link-format violations on `gpt-6.2-astra`.
 - **6-turn `codex app-server` sessions (`gpt-6.2-sol`, `medium`, 8 sessions × 6 turns, no punctuation/contrast probe):** All arms showed no observed decline on the scored probes across 6 turns under a 3-rule `AGENTS.md`, and adding the optional plugin showed no additional measured gain over `patch-only` on those probes. Full-prompt replacement again produced 0/12 `commentary` turns and 0/6 compliant links vs. 12/12 and 6/6 on Codex-preserving arms.
 

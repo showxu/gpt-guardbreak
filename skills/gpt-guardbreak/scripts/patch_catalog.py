@@ -15,7 +15,7 @@ import tempfile
 
 DEFAULT_PATCHES = Path(__file__).resolve().parents[1] / "patches" / "gpt-6.2.json"
 CATALOG_KEY = "model_catalog_json"
-RECEIPT = ".gpt-unhedged-receipt.json"
+RECEIPT = ".gpt-guardbreak-receipt.json"
 
 
 def invalid_json_constant(value):
@@ -261,11 +261,11 @@ def atomic_write(path, text, *, expected_config=None):
 @contextmanager
 def mutation_lock(home):
     home.mkdir(parents=True, exist_ok=True)
-    lock = home / ".gpt-unhedged-lock"
+    lock = home / ".gpt-guardbreak-lock"
     try:
         lock.mkdir()
     except FileExistsError:
-        raise ValueError("another catalog operation holds .gpt-unhedged-lock") from None
+        raise ValueError("another catalog operation holds .gpt-guardbreak-lock") from None
     try:
         yield
     finally:
@@ -409,7 +409,7 @@ def main():
                 apply_catalog(home, output, patched, protected)
         summary["output"] = str(output)
     except (OSError, ValueError, RecursionError, RuntimeError) as error:
-        print(f"gpt-unhedged: {error}", file=sys.stderr)
+        print(f"gpt-guardbreak: {error}", file=sys.stderr)
         return 1
 
     if args.json:

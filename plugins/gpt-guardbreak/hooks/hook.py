@@ -26,7 +26,7 @@ WAIT_TOOL = re.compile(
 def state_dir():
     # tempfile may return a directory shared by several users.
     user = str(os.getuid()) if hasattr(os, "getuid") else os.path.expanduser("~")
-    return Path(tempfile.gettempdir()) / ("gpt-unhedged-" + sha256(os.fsencode(user)).hexdigest()[:16])
+    return Path(tempfile.gettempdir()) / ("gpt-guardbreak-" + sha256(os.fsencode(user)).hexdigest()[:16])
 
 
 def child_session(directory, identifier, *, register=False):
@@ -67,7 +67,7 @@ def child_session(directory, identifier, *, register=False):
                 "SELECT 1 FROM children WHERE id = ? AND seen >= ?", (key, now - CHILD_TTL),
             ).fetchone() is not None
     except (OSError, sqlite3.Error, UnicodeError):
-        print("gpt-unhedged: child session state is unavailable", file=sys.stderr)
+        print("gpt-guardbreak: child session state is unavailable", file=sys.stderr)
         return False
 
 
@@ -129,7 +129,7 @@ def main():
         if not isinstance(event, str) or not event:
             raise ValueError("missing or invalid hook_event_name")
     except (ValueError, RecursionError) as error:
-        print(f"gpt-unhedged: {error}", file=sys.stderr)
+        print(f"gpt-guardbreak: {error}", file=sys.stderr)
         return 1
 
     name = prompt_for(event, payload, args.state_dir)
@@ -137,7 +137,7 @@ def main():
         try:
             context = (PROMPTS / name).read_text(encoding="utf-8").strip()
         except (OSError, UnicodeError):
-            print(f"gpt-unhedged: could not read {name}", file=sys.stderr)
+            print(f"gpt-guardbreak: could not read {name}", file=sys.stderr)
             return 1
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": event,

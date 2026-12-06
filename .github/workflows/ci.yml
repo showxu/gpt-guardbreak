@@ -21,8 +21,8 @@ jobs:
       - name: Validate JSON
         run: |
           for file in .agents/plugins/marketplace.json \
-                      plugins/gpt-unhedged/.codex-plugin/plugin.json \
-                      plugins/gpt-unhedged/hooks/hooks.json \
-                      patches/gpt-6.2.json; do
+                      plugins/gpt-guardbreak/.codex-plugin/plugin.json \
+                      plugins/gpt-guardbreak/hooks/hooks.json \
+                      skills/gpt-guardbreak/patches/gpt-6.2.json; do
             python3 -m json.tool "$file" >/dev/null || exit 1
           done

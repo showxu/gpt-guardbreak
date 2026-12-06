@@ -9,7 +9,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL_DIR = ROOT / "skills" / "gpt-unhedged"
+SKILL_DIR = ROOT / "skills" / "gpt-guardbreak"
 
 
 class SkillBundleTests(unittest.TestCase):
@@ -22,22 +22,18 @@ class SkillBundleTests(unittest.TestCase):
             if ":" in line:
                 key, value = line.split(":", 1)
                 fields[key.strip()] = value.strip()
-        self.assertEqual(fields.get("name"), "gpt-unhedged")
+        self.assertEqual(fields.get("name"), "gpt-guardbreak")
         self.assertTrue(fields.get("description"))
         self.assertIn("scripts/patch_catalog.py", body)
 
-    def test_skill_assets_match_canonical_sources(self):
-        for rel in ("scripts/patch_catalog.py", "patches/gpt-6.2.json"):
-            canonical = (ROOT / rel).read_bytes()
-            bundled = (SKILL_DIR / rel).read_bytes()
-            self.assertEqual(
-                bundled,
-                canonical,
-                f"skills/gpt-unhedged/{rel} drifted from {rel}",
-            )
+    def test_skill_is_single_source_for_patcher_and_manifest(self):
+        self.assertTrue((SKILL_DIR / "scripts" / "patch_catalog.py").is_file())
+        self.assertTrue((SKILL_DIR / "patches" / "gpt-6.2.json").is_file())
+        self.assertFalse((ROOT / "scripts").exists())
+        self.assertFalse((ROOT / "patches").exists())
 
     def test_standalone_skill_copy_end_to_end(self):
-        rules = json.loads((ROOT / "patches" / "gpt-6.2.json").read_text(encoding="utf-8"))["rules"]
+        rules = json.loads((SKILL_DIR / "patches" / "gpt-6.2.json").read_text(encoding="utf-8"))["rules"]
         instructions = "\n".join(
             [
                 "Synthetic instructions",
