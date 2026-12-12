@@ -1,15 +1,17 @@
 # gpt-guardbreak
 
-Adjust selected GPT-6.2 writing-style rules in Codex's local model catalog while keeping the rest of the built-in Codex harness intact.
+Adjust contrast and punctuation rules for GPT-6.3 Astra and GPT-6.2 in Codex's local model catalog while keeping the rest of the built-in Codex harness intact.
 
 This repository provides two independent components:
 
-- **Catalog patch & Agent Skill (primary).** Lives as a single self-contained skill bundle under `skills/gpt-guardbreak/` (`SKILL.md`, `scripts/patch_catalog.py`, and `patches/gpt-6.2.json`). Run the script directly from a checkout or install the skill with your preferred skill manager.
+- **Catalog patch & Agent Skill (primary).** Lives as a single self-contained skill bundle under `skills/gpt-guardbreak/` (`SKILL.md`, `scripts/patch_catalog.py`, and the manifests under `patches/`). Run the script directly from a checkout or install the skill with your preferred skill manager.
 - **Codex plugin (optional).** Provides event-driven reminders for user turns, subagent starts, and completed collaboration waits without replacing base instructions (`plugins/gpt-guardbreak/`). It is optional and not required for the catalog patch; see [benchmarks/README.md](benchmarks/README.md) for recorded single-turn and multi-turn results.
 
 ## How it works
 
-Codex's configuration source cautions against replacing built-in instructions wholesale via `model_instructions_file` ("will likely degrade model performance"). Instead of swapping out the template, `skills/gpt-guardbreak/scripts/patch_catalog.py` reads your local `models_cache.json` (or `codex debug models`), applies the anchored replacements in `skills/gpt-guardbreak/patches/gpt-6.2.json` to `gpt-6.2-*` entries only, writes a local `patched-models.json`, and points the top-level `model_catalog_json` setting in `config.toml` to it. [Codex configuration source](https://github.com/openai/codex/blob/81a17bb/codex-rs/core/src/config/mod.rs#L802-L806), [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference)
+Codex's configuration source cautions against replacing built-in instructions wholesale via `model_instructions_file` ("will likely degrade model performance"). Instead of swapping out the template, `skills/gpt-guardbreak/scripts/patch_catalog.py` reads your local `models_cache.json` (or `codex debug models`), applies the matching [patch manifest](skills/gpt-guardbreak/patches/) to `gpt-6.3-astra` and `gpt-6.2-*` entries, writes a local `patched-models.json`, and points the top-level `model_catalog_json` setting in `config.toml` to it. [Codex configuration source](https://github.com/openai/codex/blob/81a17bb/codex-rs/core/src/config/mod.rs#L802-L806), [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference)
+
+To target one model family, pass its manifest via `--patches` for preview, apply and check. Other entries pass through unchanged.
 
 Because Codex loads catalog instructions at the `developer` role (above `AGENTS.md`), updating those rules in the local catalog lets explicit user formatting and contrast requests take effect while leaving tool use, verification, worktree conventions, permissions, intermediate commentary, link formatting, and final-answer disclosures untouched. The patcher stops without writing if any anchor is missing or ambiguous.
 
@@ -29,7 +31,7 @@ python3 skills/gpt-guardbreak/scripts/patch_catalog.py --check
 
 `--apply` prefers `models_cache.json` in the active Codex home so it retains your account's model list and effort tiers, falling back to `codex debug models` (use `--source cache` or `--source debug-models` to choose explicitly). Restart Codex Desktop after applying, refreshing, or restoring. Note that a selected profile can override the top-level `model_catalog_json` setting.
 
-Re-run `--apply` after `models_cache.json` updates to refresh the patched catalog. When refreshing via `codex debug models`, run `--restore` first because that command reads the active catalog override. Keep generated catalogs local.
+Re-run `--apply` after `models_cache.json` updates to refresh the patched catalog. When a local cache exists, `--check` reports model IDs missing from the snapshot. When refreshing via `codex debug models`, run `--restore` first because that command reads the active catalog override. Keep generated catalogs local.
 
 To undo the patch and restore the previous top-level setting:
 
@@ -56,7 +58,7 @@ Review and trust the bundled hooks in `/hooks` in the CLI or under **Settings �
 
 ## Benchmarks
 
-Reproducible evaluation scripts (`steerability`, `coding`, and 6-turn `multiturn` suites) and recorded `codex-cli 0.172.0` measurements—including the dual-model `gpt-6.2-sol` / `gpt-6.2-astra` (`low` effort) verification and a 16-turn `gpt-6.2-sol` (`low` effort) `codex app-server` stress test—are documented in [benchmarks/README.md](benchmarks/README.md).
+[benchmarks/README.md](benchmarks/README.md) documents the `steerability`, `coding` and 6-turn `multiturn` suites, recorded results for `gpt-6.3-astra` (CLI 0.177.1) and `gpt-6.2-sol` / `gpt-6.2-astra` (CLI 0.172.0), and the 16-turn stress tests for `gpt-6.3-astra` and `gpt-6.2-sol`. See [Versioning](VERSIONING.md) for Astra compatibility tags and project releases.
 
 ## Related AGENTS.md practices
 

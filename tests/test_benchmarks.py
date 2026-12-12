@@ -113,7 +113,7 @@ class BenchmarkScorerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with self.assertRaisesRegex(ValueError, "unknown arm"):
-                harness.setup_arm_home("patch-2line", root / "home", source_codex_home=root)
+                harness.setup_arm_home("patch-2line", root / "home", model="gpt-6.2-sol", source_codex_home=root)
 
     def test_cli_rejects_unknown_arm(self):
         with self.assertRaises(SystemExit) as ctx:
@@ -159,7 +159,10 @@ class BenchmarkScorerTests(unittest.TestCase):
                 '{"type":"item.completed","item":{"type":"agent_message","text":"- **A:** x, not y; ok.\\n- **B:** ok.\\n- **C:** ok."}}\n'
             )
             fake_proc = subprocess.CompletedProcess(["codex"], 0, stdout=fake_stdout, stderr="")
-            with patch.object(harness, "run_cmd", return_value=(fake_proc, 0.2)):
+            observed = {"model": "gpt-6.2-sol", "effort": "low", "turns": 1, "base_sha256": "synthetic"}
+            with patch.object(harness, "run_cmd", return_value=(fake_proc, 0.2)), patch.object(
+                harness, "verify_trial", return_value=observed
+            ):
                 rc = run_benchmarks.main([
                     "--suite", "steerability",
                     "--models", "gpt-6.2-sol", "gpt-6.2-sol",
@@ -174,12 +177,112 @@ class BenchmarkScorerTests(unittest.TestCase):
             self.assertEqual([p.name for p in files], ["steerability_results.json"])
             data = json.loads((out_dir / "steerability_results.json").read_text(encoding="utf-8"))
             self.assertEqual(len(data), 1)
+            self.assertTrue(data[0]["score"]["passed"])
+            self.assertEqual(data[0]["observed"], observed)
             self.assertNotIn("top-secret", (out_dir / "steerability_results.json").read_text(encoding="utf-8"))
 
     def test_load_patch_agents_md_uses_current_manifest_rules(self):
-        text = harness.load_patch_agents_md()
+        text = harness.load_patch_agents_md("gpt-6.2-sol")
         self.assertIn("standard punctuation", text)
         self.assertIn("Avoid unsolicited alternatives", text)
+
+    def test_astra_arms_use_the_same_model_specific_rules(self):
+        manifest = harness.patch_catalog.PATCH_DIR / "gpt-6.3-astra.json"
+        rules = json.loads(manifest.read_text())["rules"]
+        source = "\n".join(f"{r['line_prefix']} example {r['line_contains']}" for r in rules)
+        expected = "\n".join(r["replacement"] for r in rules)
+        slug = "gpt-6.3-astra"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "auth.json").write_text("{}")
+            cache = json.dumps({"models": [{"slug": slug, "base_instructions": source}]})
+            (root / "models_cache.json").write_text(cache)
+            for arm in ("default", "agents-md-only", "patch-only"):
+                with self.subTest(arm=arm):
+                    home = root / arm
+                    harness.setup_arm_home(arm, home, model=slug, source_codex_home=root)
+                    self.assertEqual((home / "models_cache.json").read_text(), cache)
+                    instructions = home / "AGENTS.md"
+                    catalog = home / "patched-models.json"
+                    self.assertEqual(instructions.exists(), arm == "agents-md-only")
+                    self.assertEqual(catalog.exists(), arm == "patch-only")
+                    if instructions.exists():
+                        self.assertEqual(instructions.read_text().strip().split("\n\n")[1:],
+                                         [r["replacement"] for r in rules])
+                    if catalog.exists():
+                        self.assertEqual(json.loads(catalog.read_text())["models"][0]["base_instructions"], expected)
+
+    def test_verify_trial_checks_actual_template_and_every_turn(self):
+        slug = "gpt-6.3-astra"
+        spec = json.loads((harness.patch_catalog.PATCH_DIR / "gpt-6.3-astra.json").read_text())
+        original = "\n".join(f"{r['line_prefix']} example {r['line_contains']}" for r in spec["rules"])
+        patched = "\n".join(r["replacement"] for r in spec["rules"])
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "sessions").mkdir()
+            path = home / "sessions" / "rollout-synthetic.jsonl"
+
+            def write(base, user="", model=slug, effort="low", reroute=False):
+                events = [
+                    {"type": "session_meta", "payload": {"base_instructions": {"text": base}}},
+                    {"type": "turn_context", "payload": {"model": slug, "effort": "low"}},
+                    {"type": "response_item", "payload": {"type": "message", "role": "user",
+                                                         "content": [{"text": user}]}},
+                    {"type": "turn_context", "payload": {"model": model, "effort": effort}},
+                ]
+                if reroute:
+                    events.append({"type": "event_msg", "payload": {"type": "model_reroute"}})
+                path.write_text("".join(json.dumps(e) + "\n" for e in events))
+
+            for arm, base, user in (("default", original, ""), ("agents-md-only", original, patched),
+                                    ("patch-only", patched, "")):
+                write(base, user)
+                result = harness.verify_trial(home, slug, "low", arm, 2)
+                self.assertEqual(result["model"], slug)
+                self.assertNotIn(patched, str(result))
+                write("unexpected template", user)
+                with self.assertRaisesRegex(ValueError, "instructions"):
+                    harness.verify_trial(home, slug, "low", arm, 2)
+            for kwargs in ({"model": "other"}, {"effort": "high"}, {"reroute": True}):
+                write(original, **kwargs)
+                with self.assertRaises(ValueError):
+                    harness.verify_trial(home, slug, "low", "default", 2)
+            write(original)
+            for arm in ("agents-md-only", "patch-only"):
+                with self.assertRaises(ValueError):
+                    harness.verify_trial(home, slug, "low", arm, 2)
+            with self.assertRaises(ValueError):
+                harness.verify_trial(home, slug, "low", "default", 1)
+
+    def test_missing_run_metadata_prevents_grading_both_runners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kw = dict(source_codex_home=Path(tmp), codex_bin="codex", taste_repo=None)
+            (Path(tmp) / "auth.json").write_text("{}")
+            (Path(tmp) / "models_cache.json").write_text('{"models":[]}')
+            proc = subprocess.CompletedProcess(["codex"], 0, stdout="", stderr="")
+            with patch.object(harness, "run_cmd", return_value=(proc, 0.1)), patch.object(
+                run_benchmarks, "score_steerability"
+            ) as scorer:
+                r = run_benchmarks.run_task_job("steerability", "gpt-6.3-astra", "low", "default",
+                                                "s2_override_l23_l25", 1, **kw)
+                scorer.assert_not_called()
+                self.assertIn("rollout", r["score"]["execution_error"])
+            with patch.object(harness, "run_app_server_session", return_value=[]), patch.object(
+                run_benchmarks, "score_multiturn"
+            ) as scorer:
+                r = run_benchmarks.run_multiturn_job("gpt-6.3-astra", "medium", "default", 1, **kw)
+                scorer.assert_not_called()
+                self.assertIn("rollout", r["execution_error"])
+                self.assertIsNone(r["metrics"])
+
+    def test_patch_arm_requires_support_and_requested_model_in_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "auth.json").write_text("{}")
+            (root / "models_cache.json").write_text('{"models":[{"slug":"gpt-6.2-sol"}]}')
+            for model, error in (("gpt-6.3-sol", "no catalog patch"), ("gpt-6.3-astra", "missing")):
+                with self.assertRaisesRegex(ValueError, error):
+                    harness.setup_arm_home("patch-only", root / "home", model=model, source_codex_home=root)
 
     def test_fixture_generators_create_clean_git_repositories(self):
         with tempfile.TemporaryDirectory() as tmp:

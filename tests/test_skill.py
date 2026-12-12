@@ -29,11 +29,17 @@ class SkillBundleTests(unittest.TestCase):
     def test_skill_is_single_source_for_patcher_and_manifest(self):
         self.assertTrue((SKILL_DIR / "scripts" / "patch_catalog.py").is_file())
         self.assertTrue((SKILL_DIR / "patches" / "gpt-6.2.json").is_file())
+        self.assertTrue((SKILL_DIR / "patches" / "gpt-6.3-astra.json").is_file())
         self.assertFalse((ROOT / "scripts").exists())
         self.assertFalse((ROOT / "patches").exists())
 
     def test_standalone_skill_copy_end_to_end(self):
-        rules = json.loads((SKILL_DIR / "patches" / "gpt-6.2.json").read_text(encoding="utf-8"))["rules"]
+        for model, manifest in (("gpt-6.2-test", "gpt-6.2.json"), ("gpt-6.3-astra", "gpt-6.3-astra.json")):
+            with self.subTest(model=model):
+                self.check_standalone_copy(model, manifest)
+
+    def check_standalone_copy(self, model, manifest):
+        rules = json.loads((SKILL_DIR / "patches" / manifest).read_text(encoding="utf-8"))["rules"]
         instructions = "\n".join(
             [
                 "Synthetic instructions",
@@ -52,7 +58,7 @@ class SkillBundleTests(unittest.TestCase):
             catalog = {
                 "models": [
                     {
-                        "slug": "gpt-6.2-test",
+                        "slug": model,
                         "model_messages": {"instructions_template": instructions},
                     }
                 ]

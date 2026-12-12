@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch selected GPT-6.2 instruction lines in a local Codex model catalog."""
+"""Patch selected writing rules in a local Codex model catalog."""
 
 import argparse
 from contextlib import contextmanager
@@ -13,7 +13,8 @@ import sys
 import tempfile
 
 
-DEFAULT_PATCHES = Path(__file__).resolve().parents[1] / "patches" / "gpt-6.2.json"
+PATCH_DIR = Path(__file__).resolve().parents[1] / "patches"
+DEFAULT_PATCHES = (PATCH_DIR / "gpt-6.2.json", PATCH_DIR / "gpt-6.3-astra.json")
 CATALOG_KEY = "model_catalog_json"
 RECEIPT = ".gpt-guardbreak-receipt.json"
 
@@ -48,15 +49,37 @@ def json_fields(text, start):
     return {key: (value, left, right) for key, value, left, right in json_values(text, start)}
 
 
-def targets(text, prefix):
+def rules_for_model(specs, slug):
+    for spec in specs:
+        if "target_slug" in spec:
+            matches = slug == spec["target_slug"]
+        else:
+            matches = slug.startswith(spec["target_slug_prefix"])
+        if matches:
+            return spec["rules"]
+    return None
+
+
+def catalog_models(text):
     catalog = DECODER.decode(text)
     if not isinstance(catalog, dict) or not isinstance(catalog.get("models"), list):
         raise ValueError("catalog must contain a models array")
+    return catalog["models"]
+
+
+def catalog_slugs(text):
+    return {entry["slug"] for entry in catalog_models(text)
+            if isinstance(entry, dict) and isinstance(entry.get("slug"), str)}
+
+
+def targets(text, specs):
+    catalog_models(text)
     _, start, _ = json_fields(text, JSON_SPACE.match(text).end())["models"]
     found = False
     for _, model, start, _ in json_values(text, start):
         slug = model.get("slug") if isinstance(model, dict) else None
-        if not isinstance(slug, str) or not slug.startswith(prefix):
+        rules = rules_for_model(specs, slug) if isinstance(slug, str) else None
+        if not rules:
             continue
         found = True
         fields = json_fields(text, start)
@@ -75,17 +98,20 @@ def targets(text, prefix):
                 instructions["model_messages.instructions_template"] = template
         if not instructions:
             raise ValueError(f"{slug}: expected base_instructions or model_messages.instructions_template string")
-        yield slug, instructions
+        yield slug, instructions, rules
     if not found:
-        raise ValueError(f"catalog has no models with slug prefix {prefix!r}")
+        patterns = [s.get("target_slug") or s["target_slug_prefix"] + "*" for s in specs]
+        raise ValueError(f"catalog has no models matching {', '.join(patterns)}")
 
 
 def load_rules(path):
     spec = DECODER.decode(read_text(path))
-    prefix = spec.get("target_slug_prefix") if isinstance(spec, dict) else None
-    rules = spec.get("rules") if isinstance(spec, dict) else None
-    if not isinstance(prefix, str) or not prefix or not isinstance(rules, list) or not rules:
-        raise ValueError("patches require a target_slug_prefix and a non-empty rules array")
+    if not isinstance(spec, dict) or ("target_slug" in spec) == ("target_slug_prefix" in spec):
+        raise ValueError("specify exactly one of target_slug or target_slug_prefix")
+    target = spec.get("target_slug", spec.get("target_slug_prefix"))
+    rules = spec.get("rules")
+    if not isinstance(target, str) or not target or not isinstance(rules, list) or not rules:
+        raise ValueError("patches require a nonempty target and rules array")
     keys = ("id", "line_prefix", "line_contains", "replacement")
     for rule in rules:
         if not isinstance(rule, dict) or any(
@@ -93,21 +119,21 @@ def load_rules(path):
             for key in keys
         ):
             raise ValueError("each rule requires a single-line id, line_prefix, line_contains and replacement")
-    return prefix, rules
+    return spec
 
 
 def matches_anchor(line, anchor, fragment):
     return line.startswith(anchor) and fragment in line
 
 
-def patch_text(text, prefix, rules, *, check=False):
+def patch_text(text, specs, *, check=False):
     edits = []
     models = 0
-    fields = 0
-    for slug, instructions in targets(text, prefix):
+    replacements = 0
+    for slug, instructions, rules in targets(text, specs):
         models += 1
         for field, (value, start, end) in instructions.items():
-            fields += 1
+            replacements += len(rules)
             lines = value.splitlines(keepends=True)
             content = [line.rstrip("\r\n") for line in lines]
             matches = {}
@@ -144,7 +170,7 @@ def patch_text(text, prefix, rules, *, check=False):
         result.extend((text[cursor:start], replacement))
         cursor = end
     result.append(text[cursor:])
-    return "".join(result), models, fields * len(rules)
+    return "".join(result), models, replacements
 
 
 BASIC = r'"(?:\\[^\r\n]|[^"\\\r\n])*"'
@@ -379,7 +405,7 @@ def main():
     parser.set_defaults(mode="dry-run")
     parser.add_argument("--codex-home", type=Path, default=Path(os.environ.get("CODEX_HOME") or "~/.codex"))
     parser.add_argument("--source", choices=("auto", "cache", "debug-models"), default="auto")
-    parser.add_argument("--patches", type=Path, default=DEFAULT_PATCHES)
+    parser.add_argument("--patches", type=Path, help="use one manifest instead of the bundled set")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--codex-bin", default="codex")
     parser.add_argument("--json", action="store_true", help="print a machine-readable summary")
@@ -388,22 +414,28 @@ def main():
         home = args.codex_home.expanduser().resolve()
         requested = args.output.expanduser().resolve() if args.output is not None else None
         output = requested or (home / "patched-models.json").resolve()
-        patches = args.patches.expanduser()
-        protected = (home / "models_cache.json", patches)
+        patches = (args.patches.expanduser(),) if args.patches else DEFAULT_PATCHES
+        cache = home / "models_cache.json"
+        protected = (cache, *DEFAULT_PATCHES, *patches)
         summary = {"mode": args.mode}
         if args.mode == "restore":
             output = restore_catalog(home, requested, protected)
         else:
-            prefix, rules = load_rules(patches)
+            specs = [load_rules(path) for path in patches]
             if args.mode == "check":
                 config = read_text(home / "config.toml")
                 if not points_to(catalog_value(config, config_slot(config)), home, output):
                     raise ValueError(f"top-level {CATALOG_KEY} does not point to the expected catalog")
                 catalog = read_text(output)
+                if cache.is_file():
+                    missing = catalog_slugs(read_text(cache)) - catalog_slugs(catalog)
+                    if missing:
+                        raise ValueError(f"catalog missing cached models: {', '.join(sorted(missing))}. "
+                                         "Preview a refresh with --dry-run --source cache.")
                 source = "patched-catalog"
             else:
                 catalog, source = source_catalog(home, args.source, args.codex_bin)
-            patched, models, replacements = patch_text(catalog, prefix, rules, check=args.mode == "check")
+            patched, models, replacements = patch_text(catalog, specs, check=args.mode == "check")
             summary.update(source=source, models=models, replacements=replacements)
             if args.mode == "apply":
                 apply_catalog(home, output, patched, protected)

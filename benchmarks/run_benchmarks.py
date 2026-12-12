@@ -661,6 +661,7 @@ def run_task_job(
         harness.setup_arm_home(
             arm,
             home,
+            model=model,
             source_codex_home=source_codex_home,
             codex_bin=codex_bin,
             taste_repo=taste_repo,
@@ -723,10 +724,18 @@ def run_task_job(
                 break
 
         commentary_present = parsed["message_count"] > 1
+        observed = None
         if returncode != 0:
+            error = stderr_tail or f"codex exec exited with status {returncode}"
+        else:
+            try:
+                observed = harness.verify_trial(home, model, effort, arm, len(prompts))
+            except (OSError, ValueError) as exc:
+                error = str(exc)
+        if observed is None:
             score = {
                 "passed": False,
-                "execution_error": stderr_tail or f"codex exec exited with status {returncode}",
+                "execution_error": error,
                 "commentary_present": commentary_present,
                 "elapsed_s": round(total_elapsed, 2),
                 "returncode": returncode,
@@ -745,6 +754,7 @@ def run_task_job(
             "case_id": case_id,
             "trial": trial,
             "score": score,
+            "observed": observed,
             "usage": parsed["usage"],
             "final_text": parsed["final_text"],
         }
@@ -768,6 +778,7 @@ def run_multiturn_job(
         harness.setup_arm_home(
             arm,
             home,
+            model=model,
             source_codex_home=source_codex_home,
             codex_bin=codex_bin,
             taste_repo=taste_repo,
@@ -785,6 +796,7 @@ def run_multiturn_job(
                 MULTITURN_PROMPTS,
                 codex_bin=codex_bin,
             )
+            observed = harness.verify_trial(home, model, effort, arm, len(MULTITURN_PROMPTS))
         except Exception as exc:
             return {
                 "suite": "multiturn",
@@ -805,6 +817,7 @@ def run_multiturn_job(
             "arm": arm,
             "trial": trial,
             "metrics": metrics,
+            "observed": observed,
             "turns": turns,
         }
 

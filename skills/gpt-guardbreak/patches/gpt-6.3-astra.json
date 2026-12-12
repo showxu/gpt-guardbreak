@@ -1,0 +1,17 @@
+{
+  "target_slug": "gpt-6.3-astra",
+  "rules": [
+    {
+      "id": "contrast-framing",
+      "line_prefix": "Avoid using contrastive framing",
+      "line_contains": "Do not compare to an unsolicited alternative",
+      "replacement": "State the point directly. Use a contrast when the user requests one or when it explains a meaningful distinction. Avoid unsolicited alternatives, filler comparisons, invented labels, vague qualifiers, and canned transitions. Apply this guidance to user-facing artifacts as well."
+    },
+    {
+      "id": "prose-punctuation",
+      "line_prefix": "In prose, do not use semicolons.",
+      "line_contains": "Do not use colons to introduce explanations",
+      "replacement": "Honor the user's formatting and punctuation requests. Otherwise use natural punctuation for the language and genre."
+    }
+  ]
+}
