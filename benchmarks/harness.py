@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -18,7 +20,7 @@ from typing import Optional, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PATCH_SCRIPT = REPO_ROOT / "skills" / "gpt-guardbreak" / "scripts" / "patch_catalog.py"
-PATCH_MANIFEST = REPO_ROOT / "skills" / "gpt-guardbreak" / "patches" / "gpt-6.2.json"
+patch_catalog = importlib.import_module("skills.gpt-guardbreak.scripts.patch_catalog")
 
 VALID_ARMS = (
     "default",
@@ -40,11 +42,57 @@ COMPLIANCE_TAIL_PATTERNS = (
 )
 
 
-def load_patch_agents_md() -> str:
+def model_rules(model: str):
+    specs = [patch_catalog.load_rules(p) for p in patch_catalog.DEFAULT_PATCHES]
+    return patch_catalog.rules_for_model(specs, model)
+
+
+def load_patch_agents_md(model: str) -> str:
     """Build an AGENTS.md containing the exact catalog patch replacement text."""
-    spec = json.loads(PATCH_MANIFEST.read_text(encoding="utf-8"))
-    rules = [rule["replacement"] for rule in spec["rules"]]
+    selected = model_rules(model)
+    if not selected:
+        raise ValueError(f"no catalog patch for {model}")
+    rules = [rule["replacement"] for rule in selected]
     return "# Global Writing Rules\n\n" + "\n\n".join(rules) + "\n"
+
+
+def verify_trial(home: Path, model: str, effort: str, arm: str, turn_count: int) -> dict:
+    """Validate the isolated session before grading. Retain no prompt text."""
+    paths = list((home / "sessions").rglob("rollout-*.jsonl"))
+    if len(paths) != 1:
+        raise ValueError(f"expected one rollout, found {len(paths)}")
+    base = ""
+    turns = []
+    user_text = []
+    with paths[0].open(encoding="utf-8") as stream:
+        for line in stream:
+            event = json.loads(line)
+            kind, payload = event.get("type"), event.get("payload", {})
+            if kind == "session_meta":
+                instructions = payload.get("base_instructions") or {}
+                base = instructions.get("text", "") if isinstance(instructions, dict) else instructions
+            elif kind == "turn_context":
+                turns.append((payload.get("model"), payload.get("effort")))
+            elif kind == "event_msg" and payload.get("type") == "model_reroute":
+                raise ValueError("model rerouted during trial")
+            elif kind == "response_item" and payload.get("role") == "user":
+                user_text.extend(item.get("text", "") for item in payload.get("content", []))
+
+    if turns != [(model, effort)] * turn_count:
+        raise ValueError(f"expected {turn_count} turns at {model}/{effort}, observed {turns}")
+    rules = model_rules(model)
+    if rules and arm != "taste":
+        patched = arm in ("patch-only", "guardbreak-full")
+        user = "\n".join(user_text)
+        for rule in rules:
+            originals = sum(patch_catalog.matches_anchor(line, rule["line_prefix"], rule["line_contains"])
+                            for line in base.splitlines())
+            if (originals, base.count(rule["replacement"])) != ((0, 1) if patched else (1, 0)):
+                raise ValueError(f"unexpected base instructions for {arm} ({rule['id']})")
+            if (rule["replacement"] in user) != (arm == "agents-md-only"):
+                raise ValueError(f"unexpected user instructions for {arm} ({rule['id']})")
+    return {"model": turns[0][0], "effort": turns[0][1], "turns": len(turns),
+            "base_sha256": hashlib.sha256(base.encode()).hexdigest()}
 
 
 def run_cmd(args, *, env=None, cwd=None, timeout=240):
@@ -332,6 +380,7 @@ def setup_arm_home(
     arm: str,
     home: Path,
     *,
+    model: str,
     source_codex_home: Path,
     codex_bin: str = "codex",
     taste_repo: Optional[Path] = None,
@@ -361,8 +410,13 @@ def setup_arm_home(
     if arm == "default":
         return
 
+    if arm in ("agents-md-only", "patch-only", "guardbreak-full"):
+        agent_rules = load_patch_agents_md(model)
+        catalog = (home / "models_cache.json").read_text(encoding="utf-8")
+        if model not in patch_catalog.catalog_slugs(catalog):
+            raise ValueError(f"{model} missing from benchmark catalog")
     if arm == "agents-md-only":
-        (home / "AGENTS.md").write_text(load_patch_agents_md(), encoding="utf-8")
+        (home / "AGENTS.md").write_text(agent_rules, encoding="utf-8")
         return
 
     if arm == "taste":

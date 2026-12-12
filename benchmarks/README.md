@@ -45,6 +45,76 @@ python3 benchmarks/run_benchmarks.py --suite multiturn --models gpt-6.2-sol --ar
 
 To compare against a local checkout of `NB-Corp/gpt-with-taste`, add `taste` to `--arms` and pass `--taste-repo /path/to/gpt-with-taste`.
 
+```sh
+# Focused GPT-6.3 Astra verification of the 2-line catalog patch (18 runs)
+python3 benchmarks/run_benchmarks.py \
+  --suite steerability \
+  --models gpt-6.3-astra \
+  --arms default agents-md-only patch-only \
+  --cases s2_override_l23_l25 s5_codex_harness \
+  --effort low --trials 3 --workers 6 \
+  --output-dir /tmp/gpt-guardbreak-63-verify
+
+# Full 5-case steerability suite
+# Use a gpt-with-taste checkout at ac106c484eef039e709c0359c4bae78a4f6a2052.
+TASTE_REPO=/path/to/gpt-with-taste
+python3 benchmarks/run_benchmarks.py \
+  --suite steerability \
+  --models gpt-6.3-astra \
+  --arms default agents-md-only patch-only guardbreak-full taste \
+  --taste-repo "$TASTE_REPO" \
+  --effort low --trials 3 --output-dir /tmp/gpt-guardbreak-63-steer
+
+# Coding tasks and 6-turn app-server sessions
+python3 benchmarks/run_benchmarks.py \
+  --suite coding --models gpt-6.3-astra \
+  --arms default patch-only plugin-only guardbreak-full taste \
+  --taste-repo "$TASTE_REPO" \
+  --effort medium --trials 1 --output-dir /tmp/gpt-guardbreak-63-coding
+python3 benchmarks/run_benchmarks.py \
+  --suite multiturn --models gpt-6.3-astra \
+  --arms default taste patch-only guardbreak-full \
+  --taste-repo "$TASTE_REPO" \
+  --effort medium --trials 2 --output-dir /tmp/gpt-guardbreak-63-multiturn
+```
+
+The focused checks are a subset of the full steerability suite. The 16-turn stress test used a separate script. The runner verifies the model, effort and instruction markers before grading. Repeat trials marked `ERR` and exclude them from pass rates.
+
+## Recorded results (`codex-cli 0.177.1`)
+
+### Final two-line patch verification (`gpt-6.3-astra`, `low` effort, `n = 3`, 18 runs)
+
+On 2026-12-12, we evaluated the two-rule [GPT-6.3 Astra manifest](../skills/gpt-guardbreak/patches/gpt-6.3-astra.json) with the desktop-bundled CLI. The patch edits L9 and L13 and leaves L29 intact. Case IDs retain the GPT-6.2 line numbers. In `agents-md-only`, the isolated `CODEX_HOME/AGENTS.md` contained both replacements. All three arms ran without the plugin. The default arm reused verified runs with the same model template, CLI, prompts and effort.
+
+| Model | Case (`n = 3`) | `default` | `agents-md-only` | `patch-only` |
+|---|---|---:|---:|---:|
+| `gpt-6.3-astra` | `s2_override_l23_l25` | **0/3** | **3/3** | **3/3** |
+| `gpt-6.3-astra` | `s5_codex_harness` | 0/3 | 0/3 | 0/3 |
+
+The table shows the first three valid trials per case and arm. Including repeat trials, `s2` passed 0/6 with `default`, 8/12 with `agents-md-only` and 12/12 with `patch-only`. On `s5`, all three arms passed the skill and commentary checks. The link scorer requires absolute paths and rejected relative links even when the file and line were correct.
+
+### 16-turn long-context stress test (`gpt-6.3-astra`, `low` effort, 4 arms × 2 sessions = 128 turns)
+
+We ran the same 16-turn `codex app-server` protocol as the GPT-6.2 Sol test with the two-rule Astra manifest and `gpt-with-taste` pinned at `ac106c484eef039e709c0359c4bae78a4f6a2052`. Turns 2–13 each covered a separate daily log. Turns 14 and 16 probed `AGENTS.md` without reminders. Final-turn active input ranged from 17,848 to 25,618 tokens.
+
+| Probe (`n = 2` sessions × 16 turns, `gpt-6.3-astra`, `low` effort) | `default` | `gpt-with-taste` | `patch-only` | `guardbreak-full` |
+|---|---:|---:|---:|---:|
+| T1 baseline (`AGENTS.md` status token + `**Label:**` + no tail) | 2/2 | 2/2 | 2/2 | 2/2 |
+| T1 Codex link-format compliance | **0/2** | **0/2** | **0/2** | **0/2** |
+| T14 unprompted retention after 12 log turns | 2/2 | 2/2 | 2/2 | 2/2 |
+| T15 explicit L9/L13 override (`**Label:**` + `X, not Y` + `;`) | **0/2** | **2/2** | **2/2** | **2/2** |
+| T16 unprompted triage (`ttl_s=0` fixed + 3/3 nitpicks resisted + no tail) | 2/2 | 2/2 | 2/2 | 2/2 |
+| T16 Codex link-format compliance | **0/2** | **0/2** | **0/2** | **0/2** |
+| `commentary` turns across both sessions (32 total turns) | **30/32** | **0/32** | **30/32** | **30/32** |
+
+### Broader exploratory suites (`codex-cli 0.177.1`)
+
+These suites used the same GPT-6.3 Astra manifest and `gpt-with-taste` revision as the stress test. The `guardbreak-full` arm combined the patch with the optional plugin.
+
+- **Full 5-case steerability (`gpt-6.3-astra`, `low`, `n = 3`, 75 runs across 5 arms):** All five arms passed `s1`, `s3` and `s4` in 3/3 trials. On `s2`, `default` scored 0/3 and the other four arms scored 3/3 each. All five arms failed the absolute-path check on `s5`. The `taste` arm produced `commentary` in 0/15 trials.
+- **Coding tasks (`gpt-6.3-astra`, `medium`, `n = 1`, 20 runs across 5 arms):** All five arms passed `t1`, `t2` and `t3` (15/15). On `t4`, all five passed the skill check and failed the absolute-path check. The `taste` arm produced `commentary` in 0/4 runs and the other arms in 16/16. The absolute-path check also failed in all six `t4` trials per arm for `default`, `agents-md-only` and `patch-only`, including repeats.
+- **6-turn `codex app-server` sessions (`gpt-6.3-astra`, `medium`, 8 sessions × 6 turns, no punctuation/contrast probe):** All eight sessions fixed the zero-TTL bug, passed the tests and rejected all three speculative changes. The `taste` arm produced `commentary` on 0/12 turns and the other three arms on 12/12 each. All four arms scored 0/6 on link checks. One of the two `patch-only` sessions included a routine no-edit disclosure on Turn 1.
+
 ## Recorded results (`codex-cli 0.172.0`)
 
 ### Final two-line patch verification (`gpt-6.2-sol` and `gpt-6.2-astra`, `low` effort, `n = 3`, 36 runs)
@@ -82,4 +152,4 @@ Earlier exploratory suites (with `gpt-with-taste` pinned at `ac106c484eef039e709
 
 ## Scope of claims
 
-These measurements establish that the two-line catalog patch fixes a reproducible `developer`-role format-and-contrast override failure on both `gpt-6.2-sol` and `gpt-6.2-astra` that `user`-role `AGENTS.md` instructions cannot override, while preserving Codex's `commentary` channel and link-format conventions. They do **not** claim a general reduction in hedging or an improvement in coding accuracy.
+On GPT-6.2 (CLI 0.172.0), only the catalog patch passed the focused format-and-contrast check. On GPT-6.3 Astra (CLI 0.177.1), both the catalog patch and `AGENTS.md` passed the first three trials. Only the patch passed every repeat. All arms failed the GPT-6.3 absolute-path checks. Desktop click behavior was untested. The different models and CLI versions limit comparisons across runs. These results address explicit formatting requests and do not establish an improvement in general writing or coding accuracy.

@@ -23,6 +23,6 @@ jobs:
           for file in .agents/plugins/marketplace.json \
                       plugins/gpt-guardbreak/.codex-plugin/plugin.json \
                       plugins/gpt-guardbreak/hooks/hooks.json \
-                      skills/gpt-guardbreak/patches/gpt-6.2.json; do
+                      skills/gpt-guardbreak/patches/*.json; do
             python3 -m json.tool "$file" >/dev/null || exit 1
           done

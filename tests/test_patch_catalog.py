@@ -81,6 +81,58 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(self.cache.read_bytes(), original)
         self.run_cli("--check")
 
+    def test_mixed_catalog_patches_astra_and_preserves_other_63_models(self):
+        rules = json.loads((SKILL_DIR / "patches" / "gpt-6.3-astra.json").read_text())["rules"]
+        prefix = "Synthetic opening\n"
+        tail = "\nSynthetic disclosure\n"
+        source = prefix + "\n".join(f"{r['line_prefix']} example {r['line_contains']}" for r in rules) + tail
+        expected = prefix + "\n".join(r["replacement"] for r in rules) + tail
+        self.models.append({"slug": "gpt-6.3-astra", "base_instructions": source,
+                            "model_messages": {"instructions_template": source}})
+        self.models.append({"slug": "gpt-6.3-astra-test", "base_instructions": source})
+        self.write_cache()
+        before = self.cache.read_bytes()
+        self.assertEqual(self.run_cli("--dry-run")["replacements"], 10)
+        self.assertEqual(self.run_cli("--apply")["models"], 3)
+        patched = json.loads(self.output.read_text())["models"]
+        self.assertEqual(patched[1]["base_instructions"], EXPECTED)
+        self.assertEqual(patched[2]["base_instructions"], expected)
+        self.assertEqual(patched[2]["model_messages"]["instructions_template"], expected)
+        self.assertEqual(patched[3], self.models[-1])
+        self.assertIn(OTHER_MODEL.encode(), self.output.read_bytes())
+        self.assertEqual(self.cache.read_bytes(), before)
+        self.run_cli("--check")
+        self.run_cli("--restore")
+
+    def test_astra_anchor_failure_blocks_entire_catalog(self):
+        self.models.append({"slug": "gpt-6.3-astra", "base_instructions": INSTRUCTIONS})
+        self.write_cache()
+        self.assertIn("gpt-6.3-astra", self.run_cli("--apply", ok=False).stderr)
+        self.assert_no_changes()
+
+    def test_explicit_manifest_selects_only_one_generation(self):
+        self.models.append({"slug": "gpt-6.3-astra", "base_instructions": "other template"})
+        self.write_cache()
+        args = ("--patches", str(SKILL_DIR / "patches" / "gpt-6.2.json"))
+        self.assertEqual(self.run_cli("--apply", *args)["models"], 2)
+        self.run_cli("--check", *args)
+        self.assertEqual(json.loads(self.output.read_text())["models"][2], self.models[-1])
+        self.assertIn("gpt-6.3-astra", self.run_cli("--check", ok=False).stderr)
+
+    def test_check_reports_new_model_hidden_by_old_snapshot(self):
+        self.run_cli("--apply")
+        original = self.output.read_bytes()
+        self.models.append({"slug": "gpt-6.3-astra", "base_instructions": "new template"})
+        self.write_cache()
+        self.assertIn("gpt-6.3-astra", self.run_cli("--check", ok=False).stderr)
+        self.assertEqual(self.output.read_bytes(), original)
+
+    def test_manifest_requires_one_unambiguous_selector(self):
+        path = self.home / "ambiguous.json"
+        path.write_text(json.dumps(dict(PATCHES, target_slug="gpt-6.3-astra")))
+        self.assertIn("exactly one", self.run_cli("--patches", str(path), ok=False).stderr)
+        self.assert_no_changes()
+
     def test_check_accepts_unrelated_line_containing_anchor_fragment(self):
         unrelated = f"Synthetic note: {RULES[0]['line_contains']}\r\n"
         self.models[1]["base_instructions"] += unrelated
@@ -176,7 +228,7 @@ class CatalogTests(unittest.TestCase):
             atomic_write(path, text, **kwargs)
 
         patched, _, _ = patch_catalog.patch_text(
-            self.cache.read_text(), PATCHES["target_slug_prefix"], RULES,
+            self.cache.read_text(), [PATCHES],
         )
         with patch.object(patch_catalog, "atomic_write", side_effect=write_with_config_edit):
             patch_catalog.apply_catalog(self.home, self.output, patched, ())
